@@ -1,5 +1,7 @@
 """``rashomon_set``: what is promised of every model, whatever the search finds."""
 
+import copy
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -60,6 +62,14 @@ def test_restrictions_hold_in_every_member(case):
         m.monotone_violations(f) for m in ordered for f in ("age", "twin"))
 
 
+def test_members_are_not_larger_than_an_edited_model(case):
+    model, args, _, _ = case
+    small = copy.deepcopy(model).drop_tree(0)
+    assert small.n_splits_ < model.n_splits_
+    found = rashomon_set(small, *args, epsilon=0.5, n_moves=20)
+    assert len(found) > 1 and all(m.n_splits_ <= small.n_splits_ for m in found)
+
+
 def test_moves_respect_the_limits_of_the_model():
     X, y = credit(3000, kind="text")
     args = X[:2000], y[:2000], X[2000:], y[2000:]
@@ -94,6 +104,12 @@ def test_decisions_count_the_models_that_select_each_row(case, found):
                        ["always", "never", "depends"], "tied")
     np.testing.assert_array_equal(table["status"], status)
     pd.testing.assert_index_equal(table.index, X.index)
+    rows = np.random.default_rng(0).normal(size=(400, 3))
+    y = (rows[:, 0] + rows[:, 1] > 0).astype(int)
+    model = InterleavedTreeClassifier(max_splits=3).fit(rows, y)
+    plain = rashomon_set(model, rows, y, rows, y, n_moves=5)
+    pd.testing.assert_frame_equal(plain.decisions(rows.tolist(), capacity=0.2),
+                                  plain.decisions(rows, capacity=0.2))
 
 
 def test_the_tables_describe_the_members(case, found):

@@ -36,8 +36,11 @@ def test_the_exact_engine_is_the_tree_scikit_learn_grows(params):
         X, y, w = _data(seed, classes=2 + seed % 2, missing=seed % 3 > 0)
         ours = FastDecisionTreeClassifier(
             splitter="exact", **{"min_samples_leaf": 1, **params}).fit(X, y, w)
-        theirs = DecisionTreeClassifier(random_state=0, **params).fit(X, y, w)
-        np.testing.assert_allclose(ours.predict_proba(X), theirs.predict_proba(X), atol=1e-9)
+        # scikit-learn breaks ties between cuts at random: ours is one of its trees
+        theirs = (DecisionTreeClassifier(random_state=r, **params).fit(X, y, w) for r in range(12))
+        theirs = next((t for t in theirs if np.allclose(
+            ours.predict_proba(X), t.predict_proba(X), rtol=0, atol=1e-9)), None)
+        assert theirs is not None
         # two features can tie deep in the tree: compare the rest where they do not
         ours.set_params(max_depth=2).fit(X, y, w)
         theirs.set_params(max_depth=2).fit(X, y, w)

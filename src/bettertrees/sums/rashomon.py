@@ -91,7 +91,8 @@ class _Rows:
 
 
 def regrow_without(model, features, Xb, target, w):
-    """The recipe of ``model`` grown again on its own bins with ``features`` forbidden."""
+    """The recipe of ``model`` grown again on its own bins with ``features`` forbidden, to at
+    most the cuts it has now (fewer than ``max_splits`` after a prune)."""
     new = copy.copy(model)
     banned = sorted(features)
     if banned:
@@ -100,7 +101,7 @@ def regrow_without(model, features, Xb, target, w):
     Xb, nb = np.ascontiguousarray(Xb), model._n_bins()
     new.base_margin_ = base_margin(target, w)
     new.cat_splits_ = []
-    new.trees_ = grow_figs(new, Xb, nb, target, w, new.max_splits, new.max_trees)
+    new.trees_ = grow_figs(new, Xb, nb, target, w, model.n_splits_, new.max_trees)
     return new
 
 
@@ -515,7 +516,7 @@ class RashomonSet:
         return pd.DataFrame(dict(selected=chosen.mean(axis=0), rank_min=ranks.min(axis=0),
                                  rank_median=np.median(ranks, axis=0),
                                  rank_max=ranks.max(axis=0), status=status),
-                            index=getattr(X, "index", None))
+                            index=X.index if hasattr(X, "iloc") else None)
 
 
 def _cuts(model):
