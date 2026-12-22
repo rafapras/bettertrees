@@ -72,6 +72,47 @@ def bin_threshold(edges_j, t):
     return float(edges_j[t - 1])
 
 
+class BinnedSumMixin:
+    """How a fitted sum reads its rows and cuts: the hooks shared by the editing, reading
+    and scorecard methods.
+
+    Here every cut is ``bin <= threshold``. ``CategoricalInterleavedTreeClassifier``
+    overrides these methods, because the "threshold" of its categorical cuts is an index
+    into ``cat_splits_`` (a set of categories), not a bin.
+    """
+
+    def _binned_input(self, X):
+        """Validated ``X`` as the bins (uint8) that ``trees_`` cut."""
+        Xv = predict_input(self, X, "base_margin_")
+        fill = getattr(self, "nan_fill_", None)
+        if fill is not None:
+            Xv = np.where(np.isnan(Xv), fill, Xv)
+        return rebin(Xv, self.bin_edges_, dtype=getattr(self, "input_dtype_", np.float32))
+
+    def _n_bins(self):
+        """Bins per feature, the missing bin included."""
+        return np.array([len(e) + 2 for e in self.bin_edges_], dtype=np.int64)
+
+    def _node_ids(self, tree, Xb):
+        """Leaf of ``tree`` that each binned row reaches."""
+        return tree.leaf_ids(Xb)
+
+    def _goes_left(self, f, t, Xb):
+        """Rows of ``Xb`` that the cut ``(f, t)`` sends left."""
+        return Xb[:, f] <= t
+
+    def _left_bits(self, f, t):
+        """The bins that the cut ``(f, t)`` sends left, as an integer bitmask."""
+        return (1 << (int(t) + 1)) - 1
+
+    def _is_categorical(self, f):
+        return False
+
+    def _threshold_value(self, f, t):
+        """Real threshold of the cut ``(f, t)`` (NaN when it has none)."""
+        return bin_threshold(self.bin_edges_[f], t)
+
+
 def base_margin(y, w):
     """Logit of the weighted mean: the constant initial margin."""
     m = float(np.clip(np.average(y, weights=w), 1e-6, 1 - 1e-6))

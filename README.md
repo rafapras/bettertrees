@@ -25,7 +25,7 @@ pip install bettertrees                 # numpy, numba, scikit-learn
 pip install "bettertrees[all]"          # + LightGBM screening, matplotlib plots, SHAP, pandas
 ```
 
-From source: `pip install "git+https://github.com/rafapras/bettertrees"`. Python 3.10 or newer (tested on 3.10 and 3.14).
+From source: `pip install "git+https://github.com/rafapras/bettertrees"`. Python 3.10 or newer (tested on 3.10 to 3.14).
 The Numba kernels compile on first use (about 5 to 10 seconds, once per environment) and are
 cached afterwards. The public API has [type hints](https://github.com/rafapras/bettertrees/blob/main/docs/typing.md)
 (`py.typed`); pandas inputs stay at the array-like level.
@@ -56,6 +56,8 @@ print(f"{model.n_splits_} cuts in {len(model.trees_)} trees, test AUC {auc:.3f}"
 `BudgetClassifier(max_splits=b)` is the ITM with the rule of the benchmark: `lam = 2b`; up to 8
 cuts a full Newton step capped at 4 logits, above 8 cuts a step of 0.3. The rule was evaluated
 from 4 to 64 cuts. `InterleavedTreeClassifier` is the same model with every setting exposed.
+Text and `category` columns are found automatically here; there, pass
+`categorical_features="auto"`.
 
 ## Reading the model
 
@@ -111,20 +113,20 @@ print(model.to_sql(table="patients"))     # the model as one query, no Python ne
 WITH contributions AS (
   SELECT *,
     CASE  -- tree 1
-      WHEN "worst perimeter" <= 108.5 THEN 1.77835
+      WHEN ("worst perimeter" <= 108.5 OR "worst perimeter" IS NULL) THEN 1.77835
       ELSE -2.31902
-    END AS "t1_worst perimeter",
+    END AS t1_worst_perimeter,
     ...
     CASE  -- tree 6
-      WHEN "worst radius" <= 15.870001 THEN 0.704956
-      WHEN "worst radius" > 15.870001 AND "worst texture" <= 19.779999 THEN -0.293802
+      WHEN ("worst radius" <= 15.870001 OR "worst radius" IS NULL) THEN 0.704956
+      WHEN "worst radius" > 15.870001 AND ("worst texture" <= 19.779999 OR "worst texture" IS NULL) THEN -0.293802
       ELSE -0.983108
-    END AS "t6_worst radius_worst texture",
+    END AS t6_worst_radius_worst_texture,
     ...
   FROM patients
 ), scored AS (
   SELECT *, 0.524249  -- base
-    + "t1_worst perimeter"
+    + t1_worst_perimeter
     ...
     AS score
   FROM contributions
@@ -245,9 +247,9 @@ missing values get a bin of their own and always go left.
 - **The rule** was chosen among about fifty variants on development partitions of the same pool
   of datasets, and the step cap at 4 and 8 cuts was added after the first evaluation results. It
   has not been validated on datasets outside the project.
-- **High-cardinality categoricals.** `InterleavedTreeClassifier` expects ordered numeric inputs;
-  pass a DataFrame with categorical/string columns to `BudgetClassifier` (or use
-  `CategoricalInterleavedTreeClassifier` directly) for Fisher-optimal MDL categorical subset
+- **High-cardinality categoricals.** `InterleavedTreeClassifier` treats every column as a number
+  unless told otherwise; pass a DataFrame with categorical/string columns to `BudgetClassifier`
+  (or set `categorical_features="auto"`) for Fisher-optimal MDL categorical subset
   splits, separate missing vs unseen codes, optional `max_subset_size`, and an automatic
   guardrail (`min_cat_coverage`) that keeps near-unique strings/timestamps ordered instead of
   collapsing them into `other`.
@@ -258,7 +260,7 @@ missing values get a bin of their own and always go left.
 |---|---|
 | `BudgetClassifier` | the ITM with the fixed rule per budget (auto-detects categorical DataFrames); start here |
 | `InterleavedTreeClassifier` | the ITM with every setting exposed; `FIGSClassifier` is an alias |
-| `CategoricalInterleavedTreeClassifier` | the ITM with native Fisher+MDL categorical subset splits; `CategoricalFIGSClassifier` is an alias |
+| `CategoricalInterleavedTreeClassifier` | the ITM with `categorical_features="auto"` as the default |
 | `SumOfOptimalTrees` | a logit sum of a few optimal (exhaustive search) trees of depth 1–3, with backfitting |
 | `CompactTreeBooster` | shrunken boosting of optimal trees, identical trees merged, budget in distinct cuts |
 | `AdditiveTreeBooster` | a long sum of optimal depth-1/2 trees with early stopping (no budget) |
@@ -290,6 +292,31 @@ model.prune(tree, node)                       # collapse a cut into a leaf
 model.refit_leaves(X, y, monotone={"income": -1})               # refit, with monotone constraints
 model.cut_alternatives(X_val, y_val, tree, node, epsilon=0.01)  # near-equivalent cuts
 ```
+
+In a categorical cut the threshold is the set of categories that go left:
+`model.set_cut(tree, node, "city", {"Rio", "Recife"})`.
+
+**Choosing among near-equivalent models.** With a few cuts there is rarely one best model.
+`rashomon_set` collects others, of at most the same size, that are within `epsilon` of yours on
+held-out data, and shows what depends on the choice:
+
+```python
+from bettertrees import rashomon_set
+
+found = rashomon_set(model, X, y, X_val, y_val, epsilon=0.01)   # at most 1% worse in log-loss
+found.summary()                          # one row per model: scores, size, cuts that changed
+found.removals()                         # the price of growing it again without each feature
+found.importance(X_val)                  # range of each feature's importance over the models
+found.decisions(X_test, capacity=0.2)    # who is in the top 20% always, never, or it depends
+found.evaluate(X_test, y_test)           # how many are still within epsilon on new data
+
+rashomon_set(model, X, y, X_val, y_val, exclude=["age"], monotone={"income": -1})
+found[0].explain()                       # each one is a full model: read, edit, export
+```
+
+It is a sample of the Rashomon set found by a local search, not an enumeration: a feature that no
+model found can do without may still be replaceable. Many models are tried on the validation
+data, so judge the one you choose on a third sample.
 
 **Experimental and lab.**
 

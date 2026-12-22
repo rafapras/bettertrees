@@ -362,7 +362,7 @@ NB["05_categorical_and_sql"] = [
     new_markdown_cell("""\
 # Native categorical splits, unseen categories and SQL export
 
-`BudgetClassifier` automatically uses `CategoricalInterleavedTreeClassifier` when given
+`BudgetClassifier` finds the categorical columns by itself when given
 a DataFrame with categorical or string columns. It orders categories by smoothed Newton
 ratio with MDL regularization, separates missing values (`NaN`) from unseen test-time
 categories, keeps near-unique timestamp strings ordered via a coverage guardrail, and
@@ -388,22 +388,21 @@ Xm_tr, Xm_te, ym_tr, ym_te = train_test_split(
     new_markdown_cell("""\
 ## Automatic categorical detection & bounded rule length
 
-`BudgetClassifier` handles categoricals automatically; passing `max_subset_size=2` on
-`CategoricalInterleavedTreeClassifier` keeps every categorical rule compact (at most 2
-listed categories per split). Near-unique ISO-8601 timestamps (`application_ts`) trigger
-the automatic coverage guardrail and stay chronologically ordered."""),
+`BudgetClassifier` handles categoricals automatically. `InterleavedTreeClassifier` is the same
+model with every setting exposed: `categorical_features="auto"` finds the columns, and
+`max_subset_size=2` keeps every categorical rule compact (at most 2 listed categories per
+split). Near-unique ISO-8601 timestamps (`application_ts`) trigger the automatic coverage
+guardrail and stay chronologically ordered."""),
     new_code_cell("""\
-from bettertrees import BudgetClassifier, CategoricalInterleavedTreeClassifier
+from bettertrees import BudgetClassifier, InterleavedTreeClassifier
 
 auto_model = BudgetClassifier(max_splits=8).fit(Xm_tr, ym_tr)
-compact_cat = CategoricalInterleavedTreeClassifier(
-    max_splits=8, max_delta_step=4.0, max_subset_size=2
+compact_cat = InterleavedTreeClassifier(
+    max_splits=8, max_delta_step=4.0, categorical_features="auto", max_subset_size=2
 ).fit(Xm_tr, ym_tr)
-print("Auto model type:", type(auto_model.model_).__name__)
 print("Auto AUC:", round(roc_auc_score(ym_te, auto_model.predict_proba(Xm_te)[:, 1]), 4))
 print("Compact (max_subset_size=2) AUC:",
       round(roc_auc_score(ym_te, compact_cat.predict_proba(Xm_te)[:, 1]), 4))
-print("Guarded timestamp cols (ordered):", list(compact_cat._ord_vocabs.keys()))
 print("\\n" + compact_cat.explain())"""),
     new_markdown_cell("""\
 ## Missing vs unseen categories and exact SQLite verification

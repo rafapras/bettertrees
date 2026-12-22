@@ -1,16 +1,15 @@
 """Small, readable sums of trees for binary classification, under a budget of cuts.
 
 - ``BudgetClassifier(max_splits=b)``: the recommended start, no tuning: the Interleaved
-  Tree Model with the fixed rule of the benchmark for a budget of b cuts (automatically
-  uses ``CategoricalInterleavedTreeClassifier`` on DataFrames with categorical columns).
+  Tree Model with the fixed rule of the benchmark for a budget of b cuts. It finds the
+  categorical columns of a DataFrame by itself.
 - ``InterleavedTreeClassifier`` (the Interleaved Tree Model, ITM): a logit sum of small
   trees; each step adds the best cut of any tree (or a new root) by Newton gain and
   re-fits all leaves. Growth from FIGS (Tan et al., 2022), re-fit from RGF.
   ``FIGSClassifier`` is an alias (the same class under its older name).
-- ``CategoricalInterleavedTreeClassifier`` (alias ``CategoricalFIGSClassifier``): the
-  Interleaved Tree Model with Fisher-optimal MDL categorical subset splits, separate
-  missing vs unseen codes, optional ``max_subset_size``, and an automatic guardrail for
-  near-unique strings/timestamps.
+  ``categorical_features="auto"`` finds columns of categories and text: subset splits,
+  missing kept apart from unseen categories, near-unique text read in order.
+  ``CategoricalInterleavedTreeClassifier`` is the same model with that default.
 - ``FastDecisionTreeClassifier`` / ``FastDecisionTreeClassifierCV``: a single tree
   (exact and histogram engines), with leaf count and shrinkage chosen by CV.
 - ``SumOfOptimalTrees``: a logit sum of a few Newton-optimal trees (depth 1-3).
@@ -19,6 +18,8 @@
 - ``AdditiveTreeBooster``: a long sum of optimal depth-1/2 trees with early stopping.
 - ``LightGBMRefitClassifier`` / ``from_lightgbm``: a LightGBM model imported as an
   editable sum, with its leaves refitted jointly.
+- ``rashomon_set(model, X, y, X_val, y_val)``: other models of the same size that predict
+  about as well, and which features and decisions depend on the choice (``RashomonSet``).
 - ``as_tree_sum(model, X)``: LightGBM, XGBoost, CatBoost and scikit-learn tree models
   read as a bettertrees sum (same score), so all the views below apply to them.
 
@@ -36,15 +37,16 @@ from .estimator import FastDecisionTreeClassifier
 from .sums import (
     AdditiveTreeBooster,
     BudgetClassifier,
-    CategoricalFIGSClassifier,
     CategoricalInterleavedTreeClassifier,
     CompactTreeBooster,
     FIGSClassifier,
     InterleavedTreeClassifier,
     LightGBMRefitClassifier,
+    RashomonSet,
     SumOfOptimalTrees,
     as_tree_sum,
     from_lightgbm,
+    rashomon_set,
 )
 
 __version__ = "0.3.0"
@@ -52,7 +54,6 @@ __version__ = "0.3.0"
 __all__ = [
     "AdditiveTreeBooster",
     "BudgetClassifier",
-    "CategoricalFIGSClassifier",
     "CategoricalInterleavedTreeClassifier",
     "CompactTreeBooster",
     "FIGSClassifier",
@@ -60,10 +61,12 @@ __all__ = [
     "FastDecisionTreeClassifierCV",
     "InterleavedTreeClassifier",
     "LightGBMRefitClassifier",
+    "RashomonSet",
     "SumOfOptimalTrees",
     "__version__",
     "as_tree_sum",
     "from_lightgbm",
+    "rashomon_set",
 ]
 
 
@@ -78,4 +81,8 @@ def __getattr__(name):
         from importlib import import_module
 
         return getattr(import_module(f".lab.{_MOVED[name]}", __name__), name)
+    if name == "CategoricalFIGSClassifier":  # deprecated: warns
+        from .sums import categorical
+
+        return categorical.CategoricalFIGSClassifier
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

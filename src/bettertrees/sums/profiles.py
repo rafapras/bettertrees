@@ -30,7 +30,8 @@ import numpy as np
 from sklearn.utils.validation import check_is_fitted
 
 from .._typing import ArrayLike, FeatureNames
-from ._common import bin_threshold, predict_input, rebin
+from ._common import BinnedSumMixin, bin_threshold, predict_input
+from .edit import _leaf_boxes
 
 
 def _num(v, precision=4):
@@ -77,26 +78,7 @@ class _Scale:
         return 1.0 / (1.0 + np.exp(-np.asarray(logit, dtype=float)))
 
 
-def _leaf_boxes(tree, n_bins, nan_features):
-    """{leaf: {feature: (lo, hi)}}: the leaf holds bins b with lo < b <= hi."""
-    out = {}
-
-    def walk(node, box):
-        if tree.left[node] == -1:
-            out[node] = box
-            return
-        f, t = int(tree.feature[node]), int(tree.threshold[node])
-        lo, hi = box.get(
-            f, (0 if nan_features is not None and not nan_features[f] else -1, n_bins[f] - 1)
-        )
-        walk(tree.left[node], {**box, f: (lo, min(hi, t))})
-        walk(tree.right[node], {**box, f: (max(lo, t), hi)})
-
-    walk(0, {})
-    return {k: b for k, b in out.items() if all(lo < hi for lo, hi in b.values())}
-
-
-class ScorecardMixin:
+class ScorecardMixin(BinnedSumMixin):
     """``segments``, ``profiles``, ``plot_profiles`` and ``plot_trees`` (see the module)."""
 
     # ------------------------------------------------------------ helpers
@@ -109,9 +91,24 @@ class ScorecardMixin:
             return _Scale(scale, offset, pdo, -1.0), classes[0]
         raise ValueError(f"bad must be one of the classes {classes}.")
 
-    def _binned_input(self, X):
-        Xv = predict_input(self, X, "base_margin_")
-        return rebin(Xv, self.bin_edges_, dtype=getattr(self, "input_dtype_", np.float32))
+    def _feasible_bits(self, f):
+        """Bins of ``f`` a client can have (missing only where training had it), as a bitmask."""
+        nan = getattr(self, "nan_features_", None)
+        full = (1 << int(self._n_bins()[f])) - 1
+        return full & ~1 if nan is not None and not nan[f] else full
+
+    def _cut_text(self, f, t, name, precision, le="≤"):
+        """The question of a cut, answered "yes" on the left."""
+        if int(t) == 0:
+            return f"{name} is missing"
+        return f"{name} {le} {_num(bin_threshold(self.bin_edges_[f], t), precision)}"
+
+    def _raw_row(self, x):
+        """The values of a one-row input, per feature."""
+        return predict_input(self, x, "base_margin_")[0]
+
+    def _value_text(self, f, v, precision):
+        return "missing" if np.isnan(v) else f"= {_num(v, precision)}"
 
     def _leaf_text(self, feature_names, precision):
         """[{leaf id: rule text}] per tree, with readable numbers (``_num``)."""
@@ -155,7 +152,9 @@ class ScorecardMixin:
     def _model_name(self):
         """``source_`` of an imported model (LightGBM, XGBoost, ...), "ITM" for the ITM."""
         name = getattr(self, "source_", None) or type(self).__name__
-        return "ITM" if name == "InterleavedTreeClassifier" else name
+        itm = ("InterleavedTreeClassifier", "CategoricalInterleavedTreeClassifier",
+               "BudgetClassifier")
+        return "ITM" if name in itm else name
 
     def _growth(self):
         """(tree, node) of every cut in the order it was made, and whether that order was recorded.
@@ -180,7 +179,7 @@ class ScorecardMixin:
     def _leaf_ids(self, X):
         Xb = self._binned_input(X)
         return (
-            np.column_stack([t.leaf_ids(Xb) for t in self._explain_trees()])
+            np.column_stack([self._node_ids(t, Xb) for t in self._explain_trees()])
             if self._explain_trees()
             else np.zeros((len(Xb), 0), dtype=np.int64)
         )
@@ -324,13 +323,17 @@ class ScorecardMixin:
     def _extreme(self, sc, want_best, max_nodes):
         """Leaf per tree of the best (or worst) feasible combination (branch and bound)."""
         trees = self._explain_trees()
-        nb = [len(e) + 2 for e in self.bin_edges_]
-        nan = getattr(self, "nan_features_", None)
         # minimise "badness": for points, the best client has the highest score
         sign = -1.0 if (want_best == (sc.scale == "points")) else 1.0
         options = []
         for tree in trees:
-            boxes = _leaf_boxes(tree, nb, nan)
+            boxes = {
+                leaf: box
+                for leaf, box in _leaf_boxes(
+                    tree, self._left_bits, self._feasible_bits
+                ).items()
+                if all(box.values())
+            }
             opts = sorted(
                 (
                     (sign * float(sc.leaf(tree.value[leaf])), leaf, box)
@@ -362,13 +365,12 @@ class ScorecardMixin:
                 if acc + val + rest[j + 1] >= best_val:
                     break
                 merged, ok = dict(box), True
-                for f, (lo, hi) in lbox.items():
-                    a, b = merged.get(f, (-1, nb[f] - 1))
-                    a, b = max(a, lo), min(b, hi)
-                    if a >= b:
+                for f, bits in lbox.items():
+                    both = merged.get(f, -1) & bits
+                    if not both:
                         ok = False
                         break
-                    merged[f] = (a, b)
+                    merged[f] = both
                 if ok:
                     pick[k] = leaf
                     dfs(j + 1, acc + val, merged, pick)
@@ -630,19 +632,16 @@ class ScorecardMixin:
             ]
         path_nodes, contrib, xraw = None, None, None
         if x is not None:
-            if hasattr(x, "to_frame"):
-                x = x.to_frame().T
-            elif not hasattr(x, "columns"):
-                x = np.asarray(x, dtype=float).reshape(1, -1)
+            x = self._one_row(x)
             Xb = self._binned_input(x)
-            xraw = predict_input(self, x, "base_margin_")[0]
+            xraw = self._raw_row(x)
             path_nodes = []
             for t in trees:
                 node, nodes = 0, {0}
                 while t.left[node] != -1:
                     node = (
                         t.left[node]
-                        if Xb[0, t.feature[node]] <= t.threshold[node]
+                        if self._goes_left(t.feature[node], t.threshold[node], Xb)[0]
                         else t.right[node]
                     )
                     nodes.add(node)
@@ -711,11 +710,7 @@ class ScorecardMixin:
                     f = int(t.feature[i])
                     nm = str(names[f]) if names else f"x{f}"
                     thr = int(t.threshold[i])
-                    txt = (
-                        f"{nm} is missing"
-                        if thr == 0
-                        else f"{nm} ≤ {_num(bin_threshold(self.bin_edges_[f], thr), precision)}"
-                    )
+                    txt = self._cut_text(f, thr, nm, precision)
                     ax.text(
                         px,
                         -d,
@@ -737,7 +732,7 @@ class ScorecardMixin:
                         ax.text(
                             px,
                             -d - 0.3,
-                            "missing" if np.isnan(v) else f"= {_num(v, precision)}",
+                            self._value_text(f, v, precision),
                             ha="center",
                             va="top",
                             fontsize=7.5,

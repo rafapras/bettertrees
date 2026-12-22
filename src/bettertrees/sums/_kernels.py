@@ -601,7 +601,7 @@ def node_hist(Xb, g, h, w, node_of_row, n_nodes, B):
 @njit(cache=True, parallel=True)
 def best_depth2(Xb, g, h, w, nb, lam, min_weight):
     """Optimal depth-2 tree; BIT-FOR-BIT the same result as ``best_depth2_reference``
-    (the slower first version, kept in ``tests/_reference.py``).
+    (the slower first version).
 
     Swaps the loop order: for each root f1, one pair (f1, f2) at a time with a
     (nb[f1], B, 3) histogram that fits in cache, over column-major X. Each cell
