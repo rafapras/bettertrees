@@ -14,6 +14,7 @@ import numpy as np
 from numba import njit, prange
 
 
+@njit(cache=True, nogil=True)
 def _count_balanced_cut_positions(counts, max_bins):
     """Positions i (a cut between the i-th and the (i+1)-th distinct value).
 
@@ -26,67 +27,89 @@ def _count_balanced_cut_positions(counts, max_bins):
     equal-count bins, like quantiles.
     """
     n_values = len(counts)
-    heavy = np.zeros(n_values, dtype=bool)
-    while True:
-        free_bins = max_bins - int(heavy.sum())
-        rest = float(counts[~heavy].sum())
-        if free_bins <= 0 or rest <= 0:
+    heavy = np.zeros(n_values, dtype=np.bool_)
+    free_bins, rest = max_bins, counts.sum()
+    while free_bins > 0 and rest > 0:
+        least, found = rest / free_bins, False
+        for i in range(n_values):
+            if not heavy[i] and counts[i] >= least:
+                heavy[i] = found = True
+                free_bins -= 1
+                rest -= counts[i]
+        if not found:
             break
-        new = ~heavy & (counts >= rest / free_bins)
-        if not new.any():
-            break
-        heavy |= new
-    free_bins = max(1, max_bins - int(heavy.sum()))
-    target = max(float(counts[~heavy].sum()) / free_bins, 1.0)
-    positions = set()
-    for i in np.flatnonzero(heavy):
-        if i > 0:
-            positions.add(int(i) - 1)
-        if i < n_values - 1:
-            positions.add(int(i))
+    target = max(rest / max(1, free_bins), 1.0)
+    chosen = np.zeros(n_values, dtype=np.bool_)
     # Runs of light values between heavy values (or at the ends).
     start = 0
     while start < n_values:
         if heavy[start]:
+            if start > 0:
+                chosen[start - 1] = True
+            if start < n_values - 1:
+                chosen[start] = True
             start += 1
             continue
-        stop = start
+        stop, total = start, 0
         while stop < n_values and not heavy[stop]:
+            total += counts[stop]
             stop += 1
-        run = counts[start:stop]
-        run_bins = int(round(float(run.sum()) / target))
+        run_bins = int(np.rint(total / target))
         if run_bins > 1 and stop - start > 1:
-            cumulative = np.cumsum(run)
-            goals = cumulative[-1] * np.arange(1, run_bins) / run_bins
-            inner = np.unique(np.searchsorted(cumulative, goals, side="left"))
-            positions.update(int(start + i) for i in inner if start + i < stop - 1)
+            at, reached = start, counts[start]
+            for q in range(1, run_bins):
+                goal = total * q / run_bins
+                while reached < goal:
+                    at += 1
+                    reached += counts[at]
+                if at < stop - 1:
+                    chosen[at] = True
         start = stop
-    positions = np.array(sorted(positions), dtype=np.int64)
+    positions = np.flatnonzero(chosen)
+    if len(positions) < max_bins:
+        return positions
     # Rounding may exceed the budget: merge the pair of neighbouring bins
     # with the smallest count until it fits.
+    cumulative = np.zeros(n_values + 1, dtype=np.int64)
+    cumulative[1:] = np.cumsum(counts)
     while len(positions) > max_bins - 1:
-        bounds = np.r_[-1, positions, n_values - 1]
-        cumulative = np.r_[0, np.cumsum(counts)]
-        sizes = cumulative[bounds[1:] + 1] - cumulative[bounds[:-1] + 1]
-        merged = sizes[:-1] + sizes[1:]
-        positions = np.delete(positions, int(np.argmin(merged)))
+        least, drop = -1, 0
+        for q in range(len(positions)):
+            before = cumulative[positions[q - 1] + 1] if q > 0 else 0
+            after = (cumulative[positions[q + 1] + 1] if q + 1 < len(positions)
+                     else cumulative[n_values])
+            if least < 0 or after - before < least:
+                least, drop = after - before, q
+        positions = np.concatenate((positions[:drop], positions[drop + 1:]))
     return positions
 
 
-def _fit_bin_edges_column(col, max_bins, quantiles):
-    """Learn the cuts of one column; a standalone function for parallelism."""
-    finite = col[~np.isnan(col)]
-    unique, counts = np.unique(finite, return_counts=True)
-    unique = unique.astype(np.float64)
+@njit(cache=True, nogil=True)
+def _edges_of_sorted(ordered, max_bins):
+    """Cuts of a column in increasing order, with its NaN at the end."""
+    n = len(ordered)
+    while n > 0 and np.isnan(ordered[n - 1]):
+        n -= 1
+    values, counts = np.empty(n, dtype=np.float64), np.empty(n, dtype=np.int64)
+    distinct = 0
+    for i in range(n):
+        if i == 0 or ordered[i] != ordered[i - 1]:
+            values[distinct], counts[distinct] = ordered[i], 0
+            distinct += 1
+        counts[distinct - 1] += 1
     # Bin 0 is reserved for NaN and uint8 holds at most ids 1..255.
     # So keep every interval only when they fit in the budget; high
     # cardinality goes through the split by count.
-    if len(unique) <= max_bins:
-        cuts = unique[:-1] / 2 + unique[1:] / 2
+    if distinct <= max_bins:
+        positions = np.arange(max(0, distinct - 1))
     else:
-        positions = _count_balanced_cut_positions(counts, max_bins)
-        cuts = unique[positions] / 2 + unique[positions + 1] / 2
-    return np.ascontiguousarray(cuts, dtype=np.float64)
+        positions = _count_balanced_cut_positions(counts[:distinct], max_bins)
+    return values[positions] / 2 + values[positions + 1] / 2
+
+
+def _fit_bin_edges_column(col, max_bins):
+    """Learn the cuts of one column; a standalone function for parallelism."""
+    return _edges_of_sorted(np.sort(col), max_bins)
 
 
 def fit_bin_edges(X, max_bins=255, n_jobs=1):
@@ -106,15 +129,11 @@ def fit_bin_edges(X, max_bins=255, n_jobs=1):
     if (isinstance(n_jobs, (bool, np.bool_))
             or not isinstance(n_jobs, (int, np.integer)) or n_jobs < 1):
         raise ValueError("n_jobs must be a positive integer.")
-    quantiles = np.arange(1, max_bins) / max_bins
     columns = tuple(X[:, j] for j in range(X.shape[1]))
     if n_jobs == 1:
-        return tuple(_fit_bin_edges_column(col, max_bins, quantiles)
-                     for col in columns)
+        return tuple(_fit_bin_edges_column(col, int(max_bins)) for col in columns)
     with ThreadPoolExecutor(max_workers=int(n_jobs)) as pool:
-        return tuple(pool.map(
-            lambda col: _fit_bin_edges_column(col, max_bins, quantiles),
-            columns))
+        return tuple(pool.map(lambda col: _fit_bin_edges_column(col, int(max_bins)), columns))
 
 
 @njit(cache=True)
@@ -185,45 +204,44 @@ def transform_bins(X, edges):
     return result
 
 
+_ROWS = 1024  # rows per block of the transform
+
+
+@njit(cache=True, nogil=True)
+def _transform_rows(X, padded_edges, lengths, lo, hi, result):
+    """Bins of rows lo..hi, a small block: 1 + the number of edges below each value.
+
+    Counting over all the edges, one edge at a time against the whole block, compiles to
+    vector instructions; it beats a binary search even with 255 edges."""
+    n = hi - lo
+    value, bins = np.empty(n, dtype=np.float64), np.empty(n, dtype=np.int64)
+    for j in range(X.shape[1]):
+        for i in range(n):
+            value[i], bins[i] = X[lo + i, j], 1
+        for k in range(lengths[j]):
+            edge = padded_edges[j, k]
+            for i in range(n):
+                bins[i] += edge < value[i]
+        for i in range(n):
+            result[lo + i, j] = 0 if np.isnan(value[i]) else bins[i]
+
+
 @njit(cache=True)
 def _transform_bins_row_major_kernel(X, padded_edges, lengths):
-    """Apply side='left' row by row, respecting the C layout of X and of the output."""
+    """Apply side='left' to the blocks of rows, in the C layout of X and of the output."""
     result = np.empty(X.shape, dtype=np.uint8)
-    for i in range(X.shape[0]):
-        for j in range(X.shape[1]):
-            value = X[i, j]
-            if np.isnan(value):
-                result[i, j] = 0
-            else:
-                lo, hi = 0, lengths[j]
-                while lo < hi:
-                    mid = (lo + hi) // 2
-                    if padded_edges[j, mid] < value:
-                        lo = mid + 1
-                    else:
-                        hi = mid
-                result[i, j] = lo + 1
+    for lo in range(0, len(X), _ROWS):
+        _transform_rows(X, padded_edges, lengths, lo, min(len(X), lo + _ROWS), result)
     return result
 
 
 @njit(cache=True, parallel=True)
 def _transform_bins_row_major_parallel_kernel(X, padded_edges, lengths):
-    """Row-major transform, parallel over rows, without changing the cuts."""
+    """The same, with the blocks in parallel."""
+    n = len(X)
     result = np.empty(X.shape, dtype=np.uint8)
-    for i in prange(X.shape[0]):
-        for j in range(X.shape[1]):
-            value = X[i, j]
-            if np.isnan(value):
-                result[i, j] = 0
-            else:
-                lo, hi = 0, lengths[j]
-                while lo < hi:
-                    mid = (lo + hi) // 2
-                    if padded_edges[j, mid] < value:
-                        lo = mid + 1
-                    else:
-                        hi = mid
-                result[i, j] = lo + 1
+    for b in prange((n + _ROWS - 1) // _ROWS):
+        _transform_rows(X, padded_edges, lengths, b * _ROWS, min(n, (b + 1) * _ROWS), result)
     return result
 
 

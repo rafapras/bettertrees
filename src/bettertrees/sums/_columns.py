@@ -30,7 +30,7 @@ from numba import njit
 
 from .._typing import ArrayLike, FeatureNames, FloatArray
 from ..bins import fit_bin_edges, transform_bins_row_major
-from ._common import as_target, bin_threshold
+from ._common import as_target, bin_threshold, threads_for
 from ._kernels import hist_1d
 from .edit import _key
 from .profiles import _num
@@ -694,8 +694,8 @@ class MixedColumns:
                 else:
                     X_num[:, idx_num] = _to_float32_col(col_arrays[j], n)
             X_num32 = np.ascontiguousarray(X_num, dtype=np.float32)
-            num_edges = fit_bin_edges(X_num32, self.max_bins)
-            Xb_num = transform_bins_row_major(X_num32, num_edges)
+            num_edges = fit_bin_edges(X_num32, self.max_bins, threads_for(X_num32, 2_000_000))
+            Xb_num = transform_bins_row_major(X_num32, num_edges, threads_for(X_num32, 500_000))
             for idx_num, j in enumerate(num_cols):
                 edges[j] = num_edges[idx_num]
                 Xb[:, j] = Xb_num[:, idx_num]
@@ -730,7 +730,7 @@ class MixedColumns:
                     X_num[:, idx_num] = _to_float32_col(col_arrays[j], n)
             num_edges = tuple(self.bin_edges_[j] for j in num_cols)
             X_num32 = np.ascontiguousarray(X_num, dtype=np.float32)
-            Xb_num = transform_bins_row_major(X_num32, num_edges)
+            Xb_num = transform_bins_row_major(X_num32, num_edges, threads_for(X_num32, 500_000))
             for idx_num, j in enumerate(num_cols):
                 Xb[:, j] = Xb_num[:, idx_num]
         for j in range(p):

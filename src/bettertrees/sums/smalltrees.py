@@ -38,15 +38,20 @@ from ._common import (
     teacher_top_features,
     top_features,
 )
+from ._figs_kernels import (
+    best_cut_of_tree,
+    count_weights,
+    refit_after_cut,
+    split_rows,
+    tree_histograms,
+)
 from ._kernels import (
     best_cut_1d,
     best_depth2,
     best_depth3,
-    best_leaf_cuts_T,
     hist_1d,
     newton_leaf_values,
     newton_step_inplace,
-    node_hist_margin,
     small_tree_leaf_ids,
 )
 from .edit import TreeEditMixin
@@ -586,66 +591,112 @@ class InterleavedTreeClassifier(MixedColumns, _AdditiveTrees):
 FIGSClassifier = InterleavedTreeClassifier
 
 
+class _GrowingSum:
+    """The trees while the sum grows, and what is known of their rows (``_figs_kernels``).
+
+    Tree k has ``pos[k]`` (position of the leaf of each row), ``value[k]`` (by position),
+    ``weights[k]`` (position, feature, bin) and ``nodes[k]`` (the node of each position). The
+    last one is always an empty tree: the root that a new cut may start."""
+
+    def __init__(self, XT, w, B):
+        self.XT, self.w, self.B = XT, w, B
+        # with whole weights, a side is exactly the leaf minus the other side
+        self.whole = bool((w == np.floor(w)).all()) and w.sum() < 2**53
+        self.root = np.zeros((1, len(XT), B))
+        count_weights(XT, w, np.arange(XT.shape[1], dtype=np.int32), self.root[0])
+        self.trees, self.nodes, self.weights = [], [], []
+        self.pos = np.zeros((4, XT.shape[1]), dtype=np.uint16)
+        self.value = np.zeros((4, 8))
+        self._add_empty()
+
+    def _add_empty(self):
+        k = len(self.trees)
+        if k == len(self.pos):
+            self.pos = np.concatenate([self.pos, np.zeros_like(self.pos)])
+            self.value = np.concatenate([self.value, np.zeros_like(self.value)])
+        self.trees.append(SmallTree())
+        self.nodes.append(np.zeros(1, dtype=np.int64))
+        self.weights.append(self.root)
+
+    def order(self, k):
+        """Positions of tree k by increasing node."""
+        return np.argsort(self.nodes[k])
+
+    def split(self, k, at, f, t, goes_left):
+        """Cut the leaf at position ``at`` of tree ``k``; returns the node that it was."""
+        node, new = int(self.nodes[k][at]), len(self.nodes[k])
+        if new == self.value.shape[1]:
+            self.value = np.concatenate([self.value, np.zeros_like(self.value)], axis=1)
+        if new >= len(self.weights[k]):
+            grown = np.empty((max(4, 2 * new), *self.root.shape[1:]))
+            grown[:new] = self.weights[k][:new]
+            self.weights[k] = grown
+        self.trees[k].value[node] = self.value[k, at]
+        left, right = self.trees[k].split(node, f, t)
+        rows = split_rows(self.XT[f], goes_left, self.pos[k], at, new)
+        leaf, sides = self.weights[k], (at, new)
+        small = int(len(rows[1]) < len(rows[0]))
+        total = leaf[at].copy() if self.whole else None
+        count_weights(self.XT, self.w, rows[small], leaf[sides[small]])
+        if self.whole:
+            np.subtract(total, leaf[sides[small]], out=leaf[sides[1 - small]])
+        else:
+            count_weights(self.XT, self.w, rows[1 - small], leaf[sides[1 - small]])
+        self.nodes[k] = np.append(self.nodes[k], right)
+        self.nodes[k][at] = left
+        self.value[k, new] = self.value[k, at]
+        if k == len(self.trees) - 1:
+            self._add_empty()
+        return node
+
+    def finished(self):
+        """The trees, with the values on their nodes (an inner node keeps its last one)."""
+        for tree, nodes, value in zip(self.trees[:-1], self.nodes, self.value):
+            tree.value[nodes] = value[:len(nodes)]
+        return self.trees[:-1]
+
+
 def grow_figs(est, Xb, nb, target, w, max_splits, max_trees=None):
     """FIGS growth on binned data (shared by ``InterleavedTreeClassifier`` and its bagged
     and Rashomon variants). ``est`` provides ``base_margin_``, ``lam_``,
-    ``learning_rate_``, ``min_weight`` and ``backfit_sweeps``; returns the trees."""
+    ``learning_rate_``, ``max_delta_step``, ``min_weight`` and ``backfit_sweeps``; returns
+    the trees."""
     n, B = len(Xb), int(nb.max())
     mixed = getattr(est, "_has_categories", False)
-    XT = None if mixed else np.ascontiguousarray(Xb.T)
-    trees, contribs, ids_of = [], [], []  # ids_of[k]: leaf of each row in tree k (cached)
-    margin = np.full(n, est.base_margin_)
-    target = np.ascontiguousarray(target, dtype=np.float64)
+    XT = np.ascontiguousarray(Xb.T)
+    y = np.ascontiguousarray(target, dtype=np.float64)
     w = np.ascontiguousarray(w, dtype=np.float64)
-    root_ids, zero = np.zeros(n, dtype=np.int64), np.zeros(n)
-    root_leaves = np.zeros(1, dtype=np.int64)
+    cap = getattr(est, "max_delta_step", None)
+    margin, scratch = np.full(n, est.base_margin_, dtype=np.float64), np.empty((n, 2))
+    grown = _GrowingSum(XT, w, B)
     growth = []  # (tree, node) of every cut, in the order it was made
     for _ in range(max_splits):
-        best = (0.0, None, None, None, None)  # gain, tree, node, feature, threshold
-        can_add = max_trees is None or len(trees) < max_trees
-        candidates = list(range(len(trees))) + ([None] if can_add else [])
-        for k in candidates:
-            # g, h at the margin of the other trees, fused with L1-resident histogram + cut scan
-            if k is None:
-                ids, contrib = root_ids, zero
-                leaves_arr, n_nodes = root_leaves, 1
-            else:
-                ids, contrib = ids_of[k], contribs[k]
-                leaves_arr = np.asarray(trees[k].leaves, dtype=np.int64)
-                n_nodes = len(trees[k].feature)
-            if mixed:
-                hist = node_hist_margin(Xb, target, w, margin, contrib, ids, n_nodes, B)
-                for leaf, (g_val, f, spec) in zip(
-                        leaves_arr, est._cuts_of_leaves(hist[leaves_arr], nb)):
-                    if g_val > best[0]:
-                        best = (g_val, k, int(leaf), f, spec)
+        best = (0.0, None, None, None, None)  # gain, tree, position, feature, cut
+        trees = len(grown.trees) - 1
+        for k in range(trees + (max_trees is None or trees < max_trees)):
+            order = grown.order(k)
+            state = (margin, scratch, grown.pos[k], grown.value[k], grown.weights[k], order, B)
+            if mixed:  # the scan of categories needs the histograms
+                hist = tree_histograms(XT, y, w, *state)
+                for at, (gain, f, cut) in zip(order, est._cuts_of_leaves(hist, nb)):
+                    if gain > best[0]:
+                        best = (gain, k, int(at), f, cut)
                 continue
-            gains_mat, cuts_mat = best_leaf_cuts_T(
-                XT, nb, target, w, margin, contrib, ids, leaves_arr, n_nodes, B,
-                est.lam_, est.min_weight,
-            )
-            for li in range(len(leaves_arr)):
-                f = int(np.argmax(gains_mat[li]))
-                g_val = float(gains_mat[li, f])
-                if g_val > best[0]:
-                    best = (g_val, k, int(leaves_arr[li]), f, int(cuts_mat[li, f]))
-        _, k, leaf, f, t = best
-        if k is None and leaf is None:
-            break
+            gain, q, f, cut = best_cut_of_tree(XT, nb, y, w, *state, est.lam_, est.min_weight)
+            if gain > best[0]:
+                best = (gain, k, int(order[q]), f, cut)
+        _, k, at, f, cut = best
         if k is None:
-            trees.append(SmallTree())
-            contribs.append(np.zeros(n))
-            ids_of.append(None)
-            k = len(trees) - 1
-        trees[k].split(leaf, f, est._store_cut(f, t))
-        growth.append((k, int(leaf)))
-        ids_of[k] = est._node_ids(trees[k], Xb)  # only the tree that received the cut changes
-        contribs[k], margin = est._newton_step(trees[k], Xb, target, margin, contribs[k], w,
-                                               ids_of[k])
-        if est.backfit_sweeps:
-            margin = est._backfit(trees, contribs, Xb, target, w, est.backfit_sweeps, ids_of)
+            break
+        t = est._store_cut(f, cut)
+        bins = np.broadcast_to(np.arange(nb[f], dtype=np.uint8)[:, None], (nb[f], len(XT)))
+        growth.append((k, grown.split(k, at, f, t, est._goes_left(f, t, bins))))
+        trees = len(grown.trees) - 1
+        refit_after_cut(y, w, margin, scratch, grown.pos[:trees], grown.value[:trees], k,
+                        est.base_margin_, est.lam_, est.learning_rate_,
+                        np.inf if cap is None else cap, est.backfit_sweeps)
     est.growth_ = growth
-    return trees
+    return grown.finished()
 
 
 class BoostedOptimalTrees(_AdditiveTrees):

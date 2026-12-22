@@ -1,6 +1,7 @@
 """Shared preparation for the sums: validation, binning and base margin."""
 
 import numpy as np
+from numba import get_num_threads
 
 from ..bins import fit_bin_edges, transform_bins_row_major
 from ._kernels import logistic_grad_hess
@@ -50,17 +51,23 @@ def _cast_input(X, dtype):
     return out
 
 
+def threads_for(X, enough):
+    """Threads for a pass over ``X``: one unless it has ``enough`` cells to pay for more."""
+    return get_num_threads() if X.size >= enough else 1
+
+
 def binned(X, max_bins):
     """(Xb uint8, edges, nb int64) with bin 0 = NaN and nb[j] = len(edges[j]) + 2."""
     X32 = _cast_input(X, np.float32)
-    edges = fit_bin_edges(X32, max_bins)
-    Xb = transform_bins_row_major(X32, edges)
+    edges = fit_bin_edges(X32, max_bins, threads_for(X32, 2_000_000))
+    Xb = transform_bins_row_major(X32, edges, threads_for(X32, 500_000))
     nb = np.array([len(e) + 2 for e in edges], dtype=np.int64)
     return Xb, edges, nb
 
 
 def rebin(X, edges, *, dtype=np.float32):
-    return transform_bins_row_major(_cast_input(X, dtype), edges)
+    X = _cast_input(X, dtype)
+    return transform_bins_row_major(X, edges, threads_for(X, 500_000))
 
 
 def bin_threshold(edges_j, t):

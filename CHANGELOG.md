@@ -40,6 +40,15 @@
   - `BudgetClassifier` is an `InterleavedTreeClassifier` instead of a wrapper, so editors and type
     checkers see all its methods. `model_` still works and is now the estimator itself: the type of
     `model_` changed. Models pickled by 0.3.0 load and predict the same.
+- Faster, with the same models to the last bit, on an 8-core laptop:
+  - `BudgetClassifier` and `InterleavedTreeClassifier` fit 2 to 3 times faster (1M x 31, 16 cuts:
+    5.8 s to 1.7 s; 2k x 10, 8 cuts: 4.9 ms to 1.9 ms). The search reads the rows in blocks that
+    fit the cache, keeps the leaf weights that a cut does not change, and runs without threads on
+    small data;
+  - finding the bin edges is compiled, for every estimator that bins (15 to 20 times faster on
+    200k x 30), and so is applying them (6 times faster on one thread);
+  - `rashomon_set` tries 2.6 times more models per second; `refit_leaves` is compiled.
+- `lam=0` works in `InterleavedTreeClassifier` and `refit_leaves`; it raised `ZeroDivisionError`.
 - Deprecated, to be removed in 0.5: the name `CategoricalFIGSClassifier`, and
   `AdditiveTreeBooster.scorecard()` (use `rules()`).
 - The tests were rewritten around what a user can observe; see `tests/README.md`.

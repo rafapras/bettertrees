@@ -60,11 +60,34 @@ def _structure(model):
     return tuple(sorted(repr(model._tree_key(t)) for t in model.trees_))
 
 
-def _margin(model, Xb):
+def _margin(model, Xb, node_ids=None):
+    node_ids = node_ids or model._node_ids
     m = np.full(len(Xb), float(model.base_margin_))
     for t in model.trees_:
-        m += t.value[model._node_ids(t, Xb)]
+        m += t.value[node_ids(t, Xb)]
     return m
+
+
+class _Rows:
+    """Binned rows that remember where the trees already seen send them: a move changes one
+    tree, and the others need not be walked again."""
+
+    def __init__(self, Xb, memory=2**27):
+        self.Xb, self.known = Xb, {}
+        self.room = max(8, memory // (2 * max(1, len(Xb))))
+
+    def ids(self, model):
+        """``model._node_ids`` with this memory."""
+        def find(tree, _=None):
+            cuts = tuple((int(f), model._cut_spec(f, t)) if lft != -1 else None
+                         for f, t, lft in zip(tree.feature, tree.threshold, tree.left))
+            key = cuts, tuple(tree.left), tuple(tree.right)
+            if key not in self.known:
+                if len(self.known) >= self.room:  # forget the oldest
+                    self.known.pop(next(iter(self.known)))
+                self.known[key] = model._node_ids(tree, self.Xb).astype(np.uint16)
+            return self.known[key]
+        return find
 
 
 def regrow_without(model, features, Xb, target, w):
@@ -107,6 +130,7 @@ class _Search:
         if not keep.all():
             self.Xb, self.target, self.w = self.Xb[keep], self.target[keep], self.w[keep]
         self.Xv, self.yv, self.wv = model._binned_data(X_val, y_val, w_val)
+        self.rows, self.rows_val = _Rows(self.Xb), _Rows(self.Xv)
         self.epsilon, self.metric, self.sweeps = float(epsilon), metric, int(sweeps)
         self.monotone = model._constraints(monotone)
         self.lam = float(model.lam_)
@@ -114,7 +138,8 @@ class _Search:
 
     def refit(self, model):
         model._refit_binned(self.Xb, self.target, self.w, self.lam, self.sweeps,
-                            monotone=self.monotone)
+                            monotone=self.monotone,
+                            ids=[self.rows.ids(model)(t) for t in model.trees_])
         return model
 
     def is_monotone(self, model):
@@ -123,7 +148,7 @@ class _Search:
 
     def judge(self, model, origin):
         """The model's record: scores on the validation data and distance to the reference."""
-        s = _scores(self.yv, _margin(model, self.Xv), self.wv)
+        s = _scores(self.yv, _margin(model, self.Xv, self.rows_val.ids(model)), self.wv)
         return dict(model=model, origin=origin, **s,
                     delta=_delta(s, self.reference, self.metric))
 
@@ -131,12 +156,22 @@ class _Search:
         return np.isfinite(record["delta"]) and record["delta"] <= self.epsilon
 
 
+def _auc(y, score, w):
+    """Area under the ROC curve, ties counted by half: ``roc_auc_score`` without its input
+    checks, which take longer than everything else done to a candidate model."""
+    order = np.argsort(score)
+    score, up, down = score[order], (w * y)[order], (w * (1 - y))[order]
+    last = np.r_[np.flatnonzero(score[1:] != score[:-1]), len(score) - 1]
+    up, down = np.cumsum(up)[last], np.cumsum(down)[last]
+    below = np.r_[0.0, down[:-1]]
+    return float(np.sum(np.diff(up, prepend=0.0) * (below + down) / 2) / (up[-1] * down[-1]))
+
+
 def _scores(y, margin, w):
-    from sklearn.metrics import roc_auc_score
     if not np.isfinite(margin).all():
         return dict(log_loss=np.inf, auc=np.nan)
-    auc = roc_auc_score(y, margin, sample_weight=w) if 0 < np.average(y, weights=w) < 1 else np.nan
-    return dict(log_loss=log_loss_margin(y, margin, w), auc=float(auc))
+    auc = _auc(y, margin, w) if 0 < np.average(y, weights=w) < 1 else np.nan
+    return dict(log_loss=log_loss_margin(y, margin, w), auc=auc)
 
 
 def _delta(scores, reference, metric):
@@ -154,7 +189,7 @@ def _move(model, search, banned, max_shift, n_alternatives, rng):
     i, k = cuts[rng.integers(len(cuts))]
     tree, Xb, w = model.trees_[i], search.Xb, search.w
     f, spec = int(tree.feature[k]), model._cut_spec(tree.feature[k], tree.threshold[k])
-    ids = model._node_ids(tree, Xb)
+    ids = search.rows.ids(model)(tree)
     before = np.bincount(ids, weights=w, minlength=len(tree.feature))
     if rng.random() < 0.5:  # shift: a few bins, or one category to the other side
         n_bins = int(model._n_bins()[f])
@@ -168,7 +203,7 @@ def _move(model, search, banned, max_shift, n_alternatives, rng):
             new_f, new = f, int(np.clip(spec + step, 0, n_bins - 2))
     else:  # one of the best cuts for the rows that reach the node
         rows = model._rows_at(tree, k, Xb)
-        others = (_margin(model, Xb) - tree.value[ids])[rows]
+        others = (_margin(model, Xb, search.rows.ids(model)) - tree.value[ids])[rows]
         g, h = grad_hess(search.target[rows], others, w[rows])
         gains, best = model._best_cuts(Xb[rows], g, h, w[rows], search.lam,
                                        float(model.min_weight))
@@ -183,7 +218,7 @@ def _move(model, search, banned, max_shift, n_alternatives, rng):
     out = _copy_model(model)
     out._set_node_cut(i, k, new_f, new)
     # no leaf below min_weight (or below what the model already had)
-    after = np.bincount(out._node_ids(out.trees_[i], Xb), weights=w, minlength=len(tree.feature))
+    after = np.bincount(search.rows.ids(out)(out.trees_[i]), weights=w, minlength=len(tree.feature))
     leaves = tree.leaves
     return out if after[leaves].min() >= min(model.min_weight, before[leaves].min()) else None
 

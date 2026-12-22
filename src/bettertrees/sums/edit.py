@@ -36,6 +36,7 @@ from ._common import (
     log_loss_margin,
     subtree_leaves,
 )
+from ._figs_kernels import sweep_leaves
 from ._kernels import best_cut_1d, hist_1d, newton_leaf_values
 
 
@@ -228,18 +229,23 @@ class TreeEditMixin(BinnedSumMixin):
         return Xb, target, as_weights(sample_weight, len(Xb))
 
     def _refit_binned(self, Xb, target, w, lam, sweeps, trees=None, refit_base=True,
-                      monotone=None):
+                      monotone=None, ids=None):
         """Newton backfitting of the leaves of ``trees`` (indices; None = all) and,
         with ``refit_base``, of the base; the other trees stay frozen. With
         ``monotone`` ({feature index: +1/-1}) every step is projected back onto
-        the monotone set (pooling of violating leaves, weighted by hessian mass)."""
+        the monotone set (pooling of violating leaves, weighted by hessian mass).
+        ``ids``: the node of each row in each tree, when the caller knows it."""
         lam_old, lr_old = getattr(self, "lam_", None), getattr(self, "learning_rate_", None)
         self.lam_, self.learning_rate_ = float(lam), 1.0
         active = range(len(self.trees_)) if trees is None else sorted(set(trees))
-        ids = [self._node_ids(t, Xb) for t in self.trees_]
+        if ids is None:
+            ids = [self._node_ids(t, Xb) for t in self.trees_]
         margin = np.full(len(Xb), float(self.base_margin_))
         for t, i in zip(self.trees_, ids):
             margin = margin + t.value[i]
+        if not monotone and self.trees_:
+            margin = self._sweep(target, w, margin, ids, active, sweeps, refit_base)
+            sweeps = 0
         for _ in range(int(sweeps)):
             for k in active:
                 tree = self.trees_[k]
@@ -257,6 +263,27 @@ class TreeEditMixin(BinnedSumMixin):
                 self.base_margin_ += delta
                 margin = margin + delta
         self.lam_, self.learning_rate_ = lam_old, lr_old
+        return margin
+
+    def _sweep(self, target, w, margin, ids, active, sweeps, refit_base):
+        """The passes of ``_refit_binned`` without constraints, compiled."""
+        size = max(len(t.feature) for t in self.trees_)
+        value = np.zeros((len(self.trees_), size))
+        for row, t in zip(value, self.trees_):
+            row[:len(t.feature)] = t.value
+        ids, active = np.asarray(ids, dtype=np.uint16), np.asarray(list(active), dtype=np.int64)
+        scratch = np.empty((len(margin), 2))
+        target = np.ascontiguousarray(target, dtype=np.float64)
+        w = np.ascontiguousarray(w, dtype=np.float64)
+        for _ in range(int(sweeps)):
+            sweep_leaves(target, w, margin, scratch, ids, value, active, self.lam_)
+            if refit_base:
+                g, h = np.sum(scratch[:, 0]), np.sum(scratch[:, 1])
+                delta = -float(g) / max(float(h), 1e-12)
+                self.base_margin_ += delta
+                margin += delta
+        for k in active:
+            self.trees_[k].value = value[k, :len(self.trees_[k].feature)].copy()
         return margin
 
     # ---------------------------------------------------------------- editing

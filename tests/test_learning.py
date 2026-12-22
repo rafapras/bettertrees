@@ -1,5 +1,6 @@
 """What the fits promise: the best cuts, the budget, the signal and the weights."""
 
+import numba
 import numpy as np
 import pandas as pd
 import pytest
@@ -209,6 +210,29 @@ def test_weights_and_soft_targets_mean_what_they_say():
                                repeated.decision_function(X), atol=1e-9)
     np.testing.assert_allclose(model().fit(X, y, y_soft=y.astype(float)).decision_function(X),
                                model().fit(X, y).decision_function(X))
+
+
+@pytest.mark.parametrize("kind", ["numeric", "text"])
+def test_the_model_does_not_depend_on_the_number_of_threads(kind):
+    X, y = credit(60_000, kind=kind)  # enough rows for every parallel path
+    w = np.random.default_rng(2).uniform(0.2, 3, len(X))
+    fits, threads = [], numba.get_num_threads()
+    for n in (1, max(1, threads // 2), threads):
+        numba.set_num_threads(n)
+        try:
+            model = BudgetClassifier(12).fit(X, y, w)
+            fits.append((model.explain(precision=17), model.refit_leaves(X, y).explain(precision=17)))
+        finally:
+            numba.set_num_threads(threads)
+    assert fits[0] == fits[1] == fits[2]
+
+
+def test_a_model_without_penalty_can_be_fitted_and_refitted():
+    X, y = credit()
+    model = InterleavedTreeClassifier(max_splits=6, lam=0.0).fit(X, y)
+    before = log_loss(y, model.decision_function(X))
+    assert model.n_splits_ == 6
+    assert log_loss(y, model.refit_leaves(X, y, lam=0.0).decision_function(X)) <= before
 
 
 def test_noise_and_constant_columns_are_not_used():
