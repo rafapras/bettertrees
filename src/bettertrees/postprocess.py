@@ -12,7 +12,7 @@ Agarwal, Tan, Ronen, Singh, Yu. "Hierarchical Shrinkage." ICML 2022.
 import numpy as np
 
 from ._data import allocate_nodes
-from .kernels import apply_nodes, gini
+from .kernels import _prefix_apply, _shrink_nodes, apply_nodes, gini
 
 
 def prune_tree_cost_complexity(nodes, alpha):
@@ -87,19 +87,7 @@ def hierarchical_shrinkage_probabilities(nodes, shrinkage):
     mass = np.asarray(nodes.class_weight, dtype=np.float64)
     totals = mass.sum(axis=1)
     freq = mass / np.where(totals > 0, totals, 1.0)[:, None]
-    out = np.empty_like(freq)
-    out[0] = freq[0]
-    stack = [0]
-    while stack:
-        node = stack.pop()
-        left = int(nodes.left[node])
-        if left == -1:
-            continue
-        weight = 1.0 / (1.0 + shrinkage / totals[node])
-        for child in (left, int(nodes.right[node])):
-            out[child] = out[node] + (freq[child] - freq[node]) * weight
-            stack.append(child)
-    return out
+    return _shrink_nodes(nodes.left, nodes.right, freq, totals, float(shrinkage))
 
 
 def expansion_steps(nodes):
@@ -119,24 +107,8 @@ def expansion_steps(nodes):
 
 def prefix_leaf_ids(X, nodes, steps, n_leaves):
     """Final node of each row in the prefix tree with ``n_leaves`` leaves."""
-    budget = n_leaves - 1
-    node = np.zeros(len(X), dtype=np.int64)
-    active = np.ones(len(X), dtype=bool)
-    while active.any():
-        idx = np.flatnonzero(active)
-        current = node[idx]
-        grows = (nodes.left[current] != -1) & (steps[current] < budget)
-        idx, current = idx[grows], current[grows]
-        active[:] = False
-        if not len(idx):
-            break
-        values = X[idx, nodes.feature[current]]
-        missing = np.isnan(values)
-        go_left = np.where(missing, nodes.missing_left[current],
-                           values <= nodes.threshold[current])
-        node[idx] = np.where(go_left, nodes.left[current], nodes.right[current])
-        active[idx] = True
-    return node
+    return _prefix_apply(X, nodes.left, nodes.right, nodes.feature, nodes.threshold,
+                         nodes.missing_left, steps, n_leaves - 1)
 
 
 def predict_proba_nodes(X, nodes, positive_leaf_probabilities=None,

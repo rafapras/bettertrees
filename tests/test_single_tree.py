@@ -102,6 +102,15 @@ def test_monotone_trees_are_monotone_everywhere(splitter):
         assert (np.diff(p, axis=0) >= -1e-12).all() and (np.diff(p, axis=1) <= 1e-12).all()
 
 
+@pytest.mark.parametrize("splitter", ["hist", "exact"])
+def test_the_unit_of_the_weights_does_not_matter(splitter):
+    X, y, w = _data(0)
+    tree = lambda w: FastDecisionTreeClassifier(
+        splitter=splitter, min_samples_leaf=5, random_state=0).fit(X, y, w).predict_proba(X)
+    for unit in (2.0**-540, 2.0**540):  # their squares are 0 and infinity
+        np.testing.assert_array_equal(tree(w * unit), tree(w))
+
+
 def test_a_repeat_limit_holds_on_every_path():
     X = np.arange(16.0).reshape(-1, 1)
     y = ((X[:, 0] >= 4) & (X[:, 0] < 12)).astype(int)

@@ -48,6 +48,27 @@
   - finding the bin edges is compiled, for every estimator that bins (15 to 20 times faster on
     200k x 30), and so is applying them (6 times faster on one thread);
   - `rashomon_set` tries 2.6 times more models per second; `refit_leaves` is compiled.
+- `FastDecisionTreeClassifier` and `FastDecisionTreeClassifierCV` fit faster (one thread, on a
+  busy laptop): 200k x 30 without a leaf limit, 4.0 s to 0.83 s with the histogram engine and
+  7.2 s to 2.2 s with the exact one; with 16 leaves, 0.48 s to 0.31 s and 1.4 s to 0.69 s. The CV
+  class on 20k x 20: 1.6 s to 0.28 s. The tree grows in compiled code, a large node gets its
+  histograms by subtraction, the exact engine sorts each column once, and applying the bin edges
+  (every estimator that bins) is 2.5 times faster with the same bins.
+  - **Some trees change, only where cuts tie.** Two cuts whose gains are equal up to rounding may be
+    decided the other way, with either engine and any weights, and a cut that gains nothing may
+    appear or disappear. Below such a cut the tree, and so its predictions, can differ. This is
+    rare in small trees and common in trees grown without a leaf limit, whose small nodes tie
+    often. The held-out loss does not move on average.
+  - The first fit after installing takes longer, since there is more to compile (about 15 s for
+    the histogram engine instead of 8 s). The exact engine uses more memory: 8 bytes per value
+    of `X` while it fits.
+  - The scan no longer stops early with `gain_tolerance=0`, where that never changed the tree, and
+    `reuse_parent_histograms` has no effect any more. With a positive `gain_tolerance` the tree
+    no longer depends on `n_jobs`.
+  - `fit_stats_` no longer has `search_seconds`, `partition_seconds` and
+    `histogram_reuse_terminal_saves`; the candidate counters count only the cuts really scored.
+- The single tree accepts weights of any magnitude; it raised `ZeroDivisionError` with the
+  histogram engine when their squares were zero (around 1e-162).
 - `lam=0` works in `InterleavedTreeClassifier` and `refit_leaves`; it raised `ZeroDivisionError`.
 - Deprecated, to be removed in 0.5: the name `CategoricalFIGSClassifier`, and
   `AdditiveTreeBooster.scorecard()` (use `rules()`).
