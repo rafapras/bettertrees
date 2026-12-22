@@ -29,7 +29,4 @@ Exports: `predict_contributions` (K trees + E terms), `to_sql` (indicator column
 term), `to_dict`, `explain`, `export_text`. SHAP and shape plots are blocked when terms exist.
 Counts: `n_units_`, `n_splits_`, `n_distinct_splits_`, `conditions_read(X)`.
 
-Tests: `tests/test_itm.py` (no terms = FIGS bit for bit; candidate scores = dense reference for every
-form; finite differences for the tree multiplier and the coefficients; training margin; budget and
-heredity; SQL for every factor kind with NULLs; a referenced leaf can be split without changing
-predictions).
+This is research code: the suite only checks that it runs (`tests/test_research.py`).

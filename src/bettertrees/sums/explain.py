@@ -27,7 +27,7 @@ import numpy as np
 from sklearn.utils.validation import check_is_fitted
 
 from .._typing import ArrayLike, FeatureNames, FloatArray, LabelArray
-from ._common import bin_threshold, predict_input, rebin
+from ._common import bin_threshold, predict_input
 from .profiles import ScorecardMixin
 
 
@@ -40,10 +40,23 @@ def feature_names_of(X):
     return names if all(isinstance(c, str) for c in names) else None
 
 
+# words that are syntax in at least one common dialect, so not usable as a bare column name
+_SQL_RESERVED = frozenset("""
+    all alter and any array as asc between both by case cast check collate column constraint
+    create cross cube current default delete desc distinct drop else end except exists extract
+    false fetch following for foreign from full grant group grouping groups having if in index
+    inner insert intersect interval into is join lateral leading left like limit merge natural
+    new no not null of offset on or order outer over partition preceding primary proto qualify
+    range recursive references respect revoke right rollup row rows select session set some
+    start struct table tablesample then to trailing treat trigger true unbounded union unique
+    unnest update user using values view when where window with within
+""".split())  # noqa: SIM905
+
+
 def _sql_ident(s):
-    """A column name as a SQL identifier (quoted unless it is a plain word)."""
+    """A column name as a SQL identifier (quoted unless it is a plain, unreserved word)."""
     s = str(s)
-    if s.replace("_", "").isalnum() and not s[0].isdigit():
+    if s.replace("_", "").isalnum() and not s[0].isdigit() and s.lower() not in _SQL_RESERVED:
         return s
     return '"' + s.replace('"', '""') + '"'
 
@@ -149,6 +162,38 @@ class InterpretableSumMixin(ScorecardMixin):
         """Total number of cuts (internal nodes) over all trees."""
         return sum(t.n_splits for t in self._explain_trees())
 
+    def _sql_threshold(self, f, t):
+        """The cut as the shortest decimal that is the same number in the model's precision."""
+        dtype = np.dtype(getattr(self, "input_dtype_", np.float32)).type
+        return np.format_float_positional(dtype(bin_threshold(self.bin_edges_[f], t)),
+                                          unique=True, trim="-")
+
+    def _sql_conditions(self, path, name, null_safe):
+        """The path to a leaf, [(feature, cut, went left)], as SQL conditions: one interval
+        per feature."""
+        bounds = {}
+        for f, t, left in path:
+            lo, hi = bounds.setdefault(f, [None, None])
+            if left:
+                bounds[f][1] = t if hi is None else min(hi, t)
+            else:
+                bounds[f][0] = t if lo is None else max(lo, t)
+        nan, conds = getattr(self, "nan_features_", None), []
+        for f, (lo, hi) in bounds.items():
+            nm = name(f)
+            if lo is None and hi == 0:
+                conds.append(f"{nm} IS NULL")
+            elif lo is None:
+                c = f"{nm} <= {self._sql_threshold(f, hi)}"
+                nan_ok = bool(null_safe) or (nan is not None and bool(nan[f]))
+                conds.append(f"({c} OR {nm} IS NULL)" if nan_ok else c)
+            else:
+                conds.append(f"{nm} IS NOT NULL" if lo == 0 else
+                             f"{nm} > {self._sql_threshold(f, lo)}")
+                if hi is not None:
+                    conds.append(f"{nm} <= {self._sql_threshold(f, hi)}")
+        return conds
+
     # ------------------------------------------------------------ trees
 
     def get_trees(self, feature_names: FeatureNames | None = None) -> list[dict[str, Any]]:
@@ -167,7 +212,7 @@ class InterpretableSumMixin(ScorecardMixin):
         out = []
         for tree in self._explain_trees():
             feat = np.asarray(tree.feature, dtype=np.int64)
-            thr = np.array([bin_threshold(self.bin_edges_[f], t) if f >= 0 else np.nan
+            thr = np.array([self._threshold_value(f, t) if f >= 0 else np.nan
                             for f, t in zip(tree.feature, tree.threshold)])
             out.append(dict(
                 input_dtype=np.dtype(getattr(self, "input_dtype_", np.float32)).name,
@@ -203,30 +248,43 @@ class InterpretableSumMixin(ScorecardMixin):
         return dict(trees=trees, base_offset=float(self.base_margin_),
                     input_dtype=np.dtype(getattr(self, "input_dtype_", np.float32)).type)
 
+    def to_shap_input(self, X: ArrayLike) -> FloatArray:
+        """``X`` as the numeric matrix that ``to_shap_model`` cuts.
+
+        The validated values themselves, except in models with categorical or text columns,
+        where those columns become numeric codes. Pass it to SHAP as both the background
+        and the rows to explain."""
+        Xv, fill = predict_input(self, X, "base_margin_"), getattr(self, "nan_fill_", None)
+        return Xv if fill is None else np.where(np.isnan(Xv), fill, Xv)
+
     def export_text(self, feature_names: FeatureNames | None = None, precision: int = 4) -> str:
         """The trees drawn as text (in the style of ``sklearn.tree.export_text``)."""
+        drawn = self.get_trees(feature_names)
         lines = [f"base (logit): {float(self.base_margin_):+.{precision}f}"]
-        for k, t in enumerate(self.get_trees(feature_names), 1):
+        for k, (tree, t) in enumerate(zip(self._explain_trees(), drawn), 1):
             lines.append(f"tree {k}")
 
-            def walk(node, depth, t=t):
+            def walk(node, depth, tree=tree, names=t["feature_name"]):
                 pad = "|   " * depth
-                if t["children_left"][node] == -1:
-                    lines.append(f"{pad}|--- value: {t['value'][node]:+.{precision}f}")
+                if tree.left[node] == -1:
+                    lines.append(f"{pad}|--- value: {tree.value[node]:+.{precision}f}")
                     return
-                name, thr = t["feature_name"][node], t["threshold"][node]
-                if np.isneginf(thr):
-                    left, right = f"{name} is missing", f"{name} is present"
-                else:
-                    v = f"{thr:.{precision}g}"
-                    left, right = f"{name} <= {v}", f"{name} >  {v}"
+                left, right = self._side_texts(int(tree.feature[node]), int(tree.threshold[node]),
+                                               names[node], precision)
                 lines.append(f"{pad}|--- {left}")
-                walk(t["children_left"][node], depth + 1)
+                walk(tree.left[node], depth + 1)
                 lines.append(f"{pad}|--- {right}")
-                walk(t["children_right"][node], depth + 1)
+                walk(tree.right[node], depth + 1)
 
             walk(0, 0)
         return "\n".join(lines)
+
+    def _side_texts(self, f, t, name, precision):
+        """The conditions of the left and of the right side of the cut ``(f, t)``."""
+        if t == 0:
+            return f"{name} is missing", f"{name} is present"
+        v = _fmt(self._threshold_value(f, t), precision)
+        return f"{name} <= {v}", f"{name} >  {v}"
 
     def _names(self, feature_names):
         if feature_names is not None:
@@ -240,17 +298,20 @@ class InterpretableSumMixin(ScorecardMixin):
         check_is_fitted(self, "base_margin_")
         names, nan = self._names(feature_names), getattr(self, "nan_features_", None)
         return [(k, conds, v) for k, tree in enumerate(self._explain_trees())
-                for conds, v in leaf_rules(tree, self.bin_edges_, names, nan, precision)]
+                for conds, v in self._tree_rules(tree, names, nan, precision)]
+
+    def _tree_rules(self, tree, names, nan, precision):
+        """Leaves of ``tree`` as (conditions, value), in the order of ``leaf_order``."""
+        return leaf_rules(tree, self.bin_edges_, names, nan, precision)
 
     def predict_contributions(self, X: ArrayLike) -> FloatArray:
         """(n_samples, n_trees) matrix of logit contributions; base + row sum
         = ``decision_function(X)``."""
-        Xb = rebin(predict_input(self, X, "base_margin_"), self.bin_edges_,
-                   dtype=getattr(self, "input_dtype_", np.float32))
+        Xb = self._binned_input(X)
         trees = self._explain_trees()
         out = np.zeros((len(Xb), len(trees)))
         for k, tree in enumerate(trees):
-            out[:, k] = tree.value[tree.leaf_ids(Xb)]
+            out[:, k] = tree.value[self._node_ids(tree, Xb)]
         return out
 
     def to_dict(self, feature_names: FeatureNames | None = None,
@@ -298,12 +359,9 @@ class InterpretableSumMixin(ScorecardMixin):
         """
         check_is_fitted(self, "base_margin_")
         names = self._names(feature_names)
-        nan = getattr(self, "nan_features_", None)
         name = (lambda j: _sql_ident(names[j])) if names is not None else (lambda j: f"x{j}")
         slug = (lambda j: "".join(c if c.isalnum() else "_" for c in str(names[j])))
         num = lambda v: _fmt(v, precision)
-        # cuts: the shortest decimal that is the same float32 (the model bins in float32)
-        cut = lambda v: np.format_float_positional(np.float32(v), unique=True, trim="-")
         trees = self._explain_trees()
         cols, blocks = [], []
         for k, tree in enumerate(trees, 1):
@@ -335,32 +393,7 @@ class InterpretableSumMixin(ScorecardMixin):
                 continue
             lines = [f"    CASE  -- tree {k}"]
             for i, (path, v) in enumerate(leaves):
-                bounds = {}
-                for f, t, left in path:
-                    lo, hi = bounds.setdefault(f, [None, None])
-                    if left:
-                        bounds[f][1] = t if hi is None else min(hi, t)
-                    else:
-                        bounds[f][0] = t if lo is None else max(lo, t)
-                conds = []
-                for f, (lo, hi) in bounds.items():
-                    nm = name(f)
-                    nan_ok = bool(null_safe) or (nan is not None and bool(nan[f]))
-                    if lo is None:
-                        if hi == 0:
-                            conds.append(f"{nm} IS NULL")
-                            continue
-                        c = f"{nm} <= {cut(bin_threshold(self.bin_edges_[f], hi))}"
-                        conds.append(f"({c} OR {nm} IS NULL)" if nan_ok else c)
-                    elif hi is None:
-                        conds.append(f"{nm} IS NOT NULL" if lo == 0 else
-                                     f"{nm} > {cut(bin_threshold(self.bin_edges_[f], lo))}")
-                    else:
-                        if lo != 0:
-                            conds.append(f"{nm} > {cut(bin_threshold(self.bin_edges_[f], lo))}")
-                        else:
-                            conds.append(f"{nm} IS NOT NULL")
-                        conds.append(f"{nm} <= {cut(bin_threshold(self.bin_edges_[f], hi))}")
+                conds = self._sql_conditions(path, name, null_safe) or ["1 = 1"]
                 if i == len(leaves) - 1:
                     lines.append(f"      ELSE {num(v)}")
                 else:
@@ -436,11 +469,11 @@ class InterpretableSumMixin(ScorecardMixin):
             if len(feats) != 1:
                 continue
             f = feats.pop()
-            nb = len(self.bin_edges_[f]) + 2
+            nb = int(self._n_bins()[f])
             Xb = np.zeros((nb, len(self.bin_edges_)), dtype=np.uint8)
             Xb[:, f] = np.arange(nb)
             vals, count = out.get(f, (np.zeros(nb), 0))
-            out[f] = (vals + tree.value[tree.leaf_ids(Xb)], count + 1)
+            out[f] = (vals + tree.value[self._node_ids(tree, Xb)], count + 1)
         return out
 
     def interaction_trees(self) -> list[int]:
@@ -463,13 +496,7 @@ class InterpretableSumMixin(ScorecardMixin):
                                  figsize=figsize or (4 * min(ncols, len(feats)), 3 * nrows))
         for ax, f in zip(axes.flat, feats):
             vals, count = shapes[f]
-            e = np.asarray(self.bin_edges_[f], dtype=float)
-            span = (e[-1] - e[0]) if len(e) > 1 else 1.0
-            lo, hi = (e[0] - 0.05 * span, e[-1] + 0.05 * span) if len(e) else (-1.0, 1.0)
-            ax.stairs(vals[1:], np.concatenate([[lo], e, [hi]]), baseline=None, linewidth=2)
-            if getattr(self, "nan_features_", None) is not None and self.nan_features_[f]:
-                ax.axhline(vals[0], linestyle=":", linewidth=1)
-                ax.annotate("missing", (hi, vals[0]), ha="right", va="bottom", fontsize=8)
+            self._draw_shape(ax, f, vals)
             ax.axhline(0, color="0.6", linewidth=0.8)
             ax.set_title(f"{names[f] if names else f'x{f}'} ({count} trees)", fontsize=10)
             ax.set_ylabel("logit contribution")
@@ -481,23 +508,34 @@ class InterpretableSumMixin(ScorecardMixin):
         fig.tight_layout()
         return fig
 
+    def _draw_shape(self, ax, f, vals):
+        e = np.asarray(self.bin_edges_[f], dtype=float)
+        span = (e[-1] - e[0]) if len(e) > 1 else 1.0
+        lo, hi = (e[0] - 0.05 * span, e[-1] + 0.05 * span) if len(e) else (-1.0, 1.0)
+        ax.stairs(vals[1:], np.concatenate([[lo], e, [hi]]), baseline=None, linewidth=2)
+        if getattr(self, "nan_features_", None) is not None and self.nan_features_[f]:
+            ax.axhline(vals[0], linestyle=":", linewidth=1)
+            ax.annotate("missing", (hi, vals[0]), ha="right", va="bottom", fontsize=8)
+
+    def _one_row(self, x):
+        """One row given as a Series, a one-row DataFrame or a vector, ready to predict."""
+        if hasattr(x, "to_frame"):  # a pandas row (Series): keep the column names
+            return x.to_frame().T.astype(float)
+        return x if hasattr(x, "columns") else np.asarray(x, dtype=float).reshape(1, -1)
+
     def plot_contributions(self, x: ArrayLike, feature_names: FeatureNames | None = None,
                             max_terms: int = 12, ax: Any = None) -> Any:
         """Waterfall of one prediction: the base plus the leaf ``x`` falls in, per tree."""
         plt = _pyplot()
-        if hasattr(x, "to_frame"):  # a pandas row (Series): keep the column names
-            x = x.to_frame().T.astype(float)
-        elif not hasattr(x, "columns"):
-            x = np.asarray(x, dtype=float).reshape(1, -1)
+        x = self._one_row(x)
         contrib = self.predict_contributions(x)[0]
-        x = predict_input(self, x, "base_margin_")
         trees = self._explain_trees()
         names, nan = self._names(feature_names), getattr(self, "nan_features_", None)
-        Xb = rebin(x, self.bin_edges_, dtype=getattr(self, "input_dtype_", np.float32))
+        Xb = self._binned_input(x)
         labels = []
         for tree in trees:
-            leaf = int(tree.leaf_ids(Xb)[0])
-            rules = leaf_rules(tree, self.bin_edges_, names, nan, precision=4)
+            leaf = int(self._node_ids(tree, Xb)[0])
+            rules = self._tree_rules(tree, names, nan, precision=4)
             labels.append(" and ".join(rules[leaf_order(tree).index(leaf)][0]) or "always")
         order = np.argsort(-np.abs(contrib), kind="stable")
         keep, rest = order[:max_terms], order[max_terms:]

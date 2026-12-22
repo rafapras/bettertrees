@@ -17,13 +17,16 @@ cuts (internal nodes), summed over trees.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from numbers import Integral, Real
 from typing import Literal
 
 import numpy as np
 from sklearn.base import BaseEstimator, ClassifierMixin
 
 from .._typing import ArrayLike, FloatArray, Seed, SelfT
+from ._columns import MixedColumns
 from ._common import (
     base_margin,
     binned,
@@ -35,11 +38,17 @@ from ._common import (
     teacher_top_features,
     top_features,
 )
+from ._figs_kernels import (
+    best_cut_of_tree,
+    count_weights,
+    refit_after_cut,
+    split_rows,
+    tree_histograms,
+)
 from ._kernels import (
     best_cut_1d,
     best_depth2,
     best_depth3,
-    best_leaf_cuts_T,
     hist_1d,
     newton_leaf_values,
     newton_step_inplace,
@@ -380,7 +389,7 @@ class SumOfOptimalTrees(_AdditiveTrees):
         return self
 
 
-class InterleavedTreeClassifier(_AdditiveTrees):
+class InterleavedTreeClassifier(MixedColumns, _AdditiveTrees):
     """Interleaved Tree Model (ITM): a logit sum of small trees grown together, binary
     classification.
 
@@ -432,6 +441,37 @@ class InterleavedTreeClassifier(_AdditiveTrees):
         With a rare class, a full step on a nearly pure leaf can reach hundreds of
         logits and backfitting then flips signs; the cap prevents it (the benchmark
         rule uses 4.0 up to 8 cuts). None = no cap.
+    categorical_features : "auto", sequence of int/str, or None, default=None
+        Which columns are categorical. ``None`` treats every column as a number;
+        ``"auto"`` detects ``category``,
+        ``object``, and ``string`` columns in a pandas DataFrame (or object/str
+        columns in a NumPy array).
+    cat_smooth : float, default=10.0
+        Additive smoothing in the category ordering ratio ``G_c / (H_c + cat_smooth)``.
+        ``0.0`` recovers exact unconstrained Fisher partitioning.
+    max_categories : int, default=253
+        Maximum number of explicit category codes ``2..C+1`` kept per column;
+        ``NaN`` uses code ``0`` and rarer/unseen non-missing categories use
+        separate code ``1`` (so unseen categories never inherit missing risk).
+    min_cat_weight : float, default=10.0
+        Categories inside a leaf with weight below ``min_cat_weight`` are
+        pooled into one rare-in-leaf group before Fisher ratio ordering.
+    cat_dof_penalty : float or "auto", default="auto"
+        Rissanen MDL subset complexity penalty subtracted per extra category
+        group above 2 (``cat_dof_penalty * max(0, n_groups - 2)``). ``"auto"``
+        resolves to ``0.0`` when ``cat_smooth == 0.0`` (preserving exact
+        unconstrained Fisher partitioning) and ``2 * ln(2)`` otherwise.
+    max_subset_size : int >= 1 or None, default=None
+        Optional cap on ``min(|S|, K_eff - |S|)`` per categorical split for
+        compact human-readable rules (e.g. ``1`` for strict one-vs-rest
+        ``x == c``, ``3`` for at most 3 categories per rule). ``None`` allows
+        unconstrained Fisher+MDL subset partitions.
+    min_cat_coverage : float in [0, 1], default=0.5
+        Guardrail used when ``categorical_features="auto"``: if a string column
+        has more than ``max_categories`` distinct values and the top
+        ``max_categories`` cover less than ``min_cat_coverage`` of non-null
+        rows (e.g. ISO-8601 timestamps or near-unique IDs), it is binned via
+        leak-free lexicographical rank instead of collapsing into ``other``.
 
     Attributes
     ----------
@@ -468,7 +508,11 @@ class InterleavedTreeClassifier(_AdditiveTrees):
     def __init__(self, *, max_splits: int = 16, max_trees: int | None = None,
                  lam: float | Literal["auto"] = "auto", min_weight: float = 20.0,
                  max_bins: int = 32, backfit_sweeps: int = 1, learning_rate: float = 1.0,
-                 max_delta_step: float | None = None) -> None:
+                 max_delta_step: float | None = None,
+                 categorical_features: Literal["auto"] | Sequence[int | str] | None = None,
+                 cat_smooth: float = 10.0, max_categories: int = 253,
+                 min_cat_weight: float = 10.0, cat_dof_penalty: float | Literal["auto"] = "auto",
+                 max_subset_size: int | None = None, min_cat_coverage: float = 0.5) -> None:
         self.max_splits = max_splits
         self.max_trees = max_trees
         self.lam = lam
@@ -477,6 +521,34 @@ class InterleavedTreeClassifier(_AdditiveTrees):
         self.backfit_sweeps = backfit_sweeps
         self.learning_rate = learning_rate
         self.max_delta_step = max_delta_step
+        self.categorical_features = categorical_features
+        self.cat_smooth = cat_smooth
+        self.max_categories = max_categories
+        self.min_cat_weight = min_cat_weight
+        self.cat_dof_penalty = cat_dof_penalty
+        self.max_subset_size = max_subset_size
+        self.min_cat_coverage = min_cat_coverage
+
+    def _check_params(self):
+        """Refuse values that would silently give a model without cuts, or a meaningless one."""
+        def number(v):
+            return isinstance(v, Real) and not isinstance(v, bool) and np.isfinite(v)
+
+        for name in ("max_splits", "max_trees", "backfit_sweeps"):
+            v = getattr(self, name)
+            if v is None and name == "max_trees":
+                continue
+            if not isinstance(v, Integral) or isinstance(v, bool) or v < 0:
+                raise ValueError(f"{name} must be an integer >= 0.")
+        if self.lam != "auto" and not (number(self.lam) and self.lam >= 0):
+            raise ValueError("lam must be 'auto' or finite and >= 0.")
+        if not (number(self.min_weight) and self.min_weight >= 0):
+            raise ValueError("min_weight must be finite and >= 0.")
+        if not (number(self.learning_rate) and self.learning_rate > 0):
+            raise ValueError("learning_rate must be finite and > 0.")
+        cap = self.max_delta_step
+        if cap is not None and not (number(cap) and cap > 0):
+            raise ValueError("max_delta_step must be None, or finite and > 0.")
 
     def fit(self: SelfT, X: ArrayLike, y: ArrayLike, sample_weight: ArrayLike | None = None,
             y_soft: ArrayLike | None = None) -> SelfT:
@@ -486,6 +558,7 @@ class InterleavedTreeClassifier(_AdditiveTrees):
         ----------
         X : array-like or DataFrame of shape (n_samples, n_features)
             Numeric features; NaN is accepted (it always goes to the ``<=`` side).
+            Text and ``category`` columns need ``categorical_features``.
             With a DataFrame, the column names become ``feature_names_in_``.
         y : array-like of shape (n_samples,)
             Labels of two classes.
@@ -499,9 +572,16 @@ class InterleavedTreeClassifier(_AdditiveTrees):
         -------
         self
         """
+        self._check_params()
         self.lam_ = 2.0 * self.max_splits if self.lam == "auto" else float(self.lam)
         self.learning_rate_ = float(self.learning_rate)
-        _, Xb, nb, target, w = self._prepare(X, y, sample_weight, y_soft)
+        self._validate_cat()
+        if self._resolve_cat_indices(X):
+            Xb, nb, target, w = self._fit_prepare_mixed(X, y, sample_weight, y_soft)
+            self.cat_splits_ = []
+        else:
+            _, Xb, nb, target, w = self._prepare(X, y, sample_weight, y_soft)
+            self._clear_columns()
         self.base_margin_ = base_margin(target, w)
         self.trees_ = grow_figs(self, Xb, nb, target, w, self.max_splits, self.max_trees)
         return self
@@ -511,58 +591,112 @@ class InterleavedTreeClassifier(_AdditiveTrees):
 FIGSClassifier = InterleavedTreeClassifier
 
 
+class _GrowingSum:
+    """The trees while the sum grows, and what is known of their rows (``_figs_kernels``).
+
+    Tree k has ``pos[k]`` (position of the leaf of each row), ``value[k]`` (by position),
+    ``weights[k]`` (position, feature, bin) and ``nodes[k]`` (the node of each position). The
+    last one is always an empty tree: the root that a new cut may start."""
+
+    def __init__(self, XT, w, B):
+        self.XT, self.w, self.B = XT, w, B
+        # with whole weights, a side is exactly the leaf minus the other side
+        self.whole = bool((w == np.floor(w)).all()) and w.sum() < 2**53
+        self.root = np.zeros((1, len(XT), B))
+        count_weights(XT, w, np.arange(XT.shape[1], dtype=np.int32), self.root[0])
+        self.trees, self.nodes, self.weights = [], [], []
+        self.pos = np.zeros((4, XT.shape[1]), dtype=np.uint16)
+        self.value = np.zeros((4, 8))
+        self._add_empty()
+
+    def _add_empty(self):
+        k = len(self.trees)
+        if k == len(self.pos):
+            self.pos = np.concatenate([self.pos, np.zeros_like(self.pos)])
+            self.value = np.concatenate([self.value, np.zeros_like(self.value)])
+        self.trees.append(SmallTree())
+        self.nodes.append(np.zeros(1, dtype=np.int64))
+        self.weights.append(self.root)
+
+    def order(self, k):
+        """Positions of tree k by increasing node."""
+        return np.argsort(self.nodes[k])
+
+    def split(self, k, at, f, t, goes_left):
+        """Cut the leaf at position ``at`` of tree ``k``; returns the node that it was."""
+        node, new = int(self.nodes[k][at]), len(self.nodes[k])
+        if new == self.value.shape[1]:
+            self.value = np.concatenate([self.value, np.zeros_like(self.value)], axis=1)
+        if new >= len(self.weights[k]):
+            grown = np.empty((max(4, 2 * new), *self.root.shape[1:]))
+            grown[:new] = self.weights[k][:new]
+            self.weights[k] = grown
+        self.trees[k].value[node] = self.value[k, at]
+        left, right = self.trees[k].split(node, f, t)
+        rows = split_rows(self.XT[f], goes_left, self.pos[k], at, new)
+        leaf, sides = self.weights[k], (at, new)
+        small = int(len(rows[1]) < len(rows[0]))
+        total = leaf[at].copy() if self.whole else None
+        count_weights(self.XT, self.w, rows[small], leaf[sides[small]])
+        if self.whole:
+            np.subtract(total, leaf[sides[small]], out=leaf[sides[1 - small]])
+        else:
+            count_weights(self.XT, self.w, rows[1 - small], leaf[sides[1 - small]])
+        self.nodes[k] = np.append(self.nodes[k], right)
+        self.nodes[k][at] = left
+        self.value[k, new] = self.value[k, at]
+        if k == len(self.trees) - 1:
+            self._add_empty()
+        return node
+
+    def finished(self):
+        """The trees, with the values on their nodes (an inner node keeps its last one)."""
+        for tree, nodes, value in zip(self.trees[:-1], self.nodes, self.value):
+            tree.value[nodes] = value[:len(nodes)]
+        return self.trees[:-1]
+
+
 def grow_figs(est, Xb, nb, target, w, max_splits, max_trees=None):
     """FIGS growth on binned data (shared by ``InterleavedTreeClassifier`` and its bagged
     and Rashomon variants). ``est`` provides ``base_margin_``, ``lam_``,
-    ``learning_rate_``, ``min_weight`` and ``backfit_sweeps``; returns the trees."""
+    ``learning_rate_``, ``max_delta_step``, ``min_weight`` and ``backfit_sweeps``; returns
+    the trees."""
     n, B = len(Xb), int(nb.max())
+    mixed = getattr(est, "_has_categories", False)
     XT = np.ascontiguousarray(Xb.T)
-    trees, contribs, ids_of = [], [], []  # ids_of[k]: leaf of each row in tree k (cached)
-    margin = np.full(n, est.base_margin_)
-    target = np.ascontiguousarray(target, dtype=np.float64)
+    y = np.ascontiguousarray(target, dtype=np.float64)
     w = np.ascontiguousarray(w, dtype=np.float64)
-    root_ids, zero = np.zeros(n, dtype=np.int64), np.zeros(n)
-    root_leaves = np.zeros(1, dtype=np.int64)
+    cap = getattr(est, "max_delta_step", None)
+    margin, scratch = np.full(n, est.base_margin_, dtype=np.float64), np.empty((n, 2))
+    grown = _GrowingSum(XT, w, B)
     growth = []  # (tree, node) of every cut, in the order it was made
     for _ in range(max_splits):
-        best = (0.0, None, None, None, None)  # gain, tree, node, feature, threshold
-        can_add = max_trees is None or len(trees) < max_trees
-        candidates = list(range(len(trees))) + ([None] if can_add else [])
-        for k in candidates:
-            # g, h at the margin of the other trees, fused with L1-resident histogram + cut scan
-            if k is None:
-                ids, contrib = root_ids, zero
-                leaves_arr, n_nodes = root_leaves, 1
-            else:
-                ids, contrib = ids_of[k], contribs[k]
-                leaves_arr = np.asarray(trees[k].leaves, dtype=np.int64)
-                n_nodes = len(trees[k].feature)
-            gains_mat, cuts_mat = best_leaf_cuts_T(
-                XT, nb, target, w, margin, contrib, ids, leaves_arr, n_nodes, B,
-                est.lam_, est.min_weight,
-            )
-            for li in range(len(leaves_arr)):
-                f = int(np.argmax(gains_mat[li]))
-                g_val = float(gains_mat[li, f])
-                if g_val > best[0]:
-                    best = (g_val, k, int(leaves_arr[li]), f, int(cuts_mat[li, f]))
-        _, k, leaf, f, t = best
-        if k is None and leaf is None:
-            break
+        best = (0.0, None, None, None, None)  # gain, tree, position, feature, cut
+        trees = len(grown.trees) - 1
+        for k in range(trees + (max_trees is None or trees < max_trees)):
+            order = grown.order(k)
+            state = (margin, scratch, grown.pos[k], grown.value[k], grown.weights[k], order, B)
+            if mixed:  # the scan of categories needs the histograms
+                hist = tree_histograms(XT, y, w, *state)
+                for at, (gain, f, cut) in zip(order, est._cuts_of_leaves(hist, nb)):
+                    if gain > best[0]:
+                        best = (gain, k, int(at), f, cut)
+                continue
+            gain, q, f, cut = best_cut_of_tree(XT, nb, y, w, *state, est.lam_, est.min_weight)
+            if gain > best[0]:
+                best = (gain, k, int(order[q]), f, cut)
+        _, k, at, f, cut = best
         if k is None:
-            trees.append(SmallTree())
-            contribs.append(np.zeros(n))
-            ids_of.append(None)
-            k = len(trees) - 1
-        trees[k].split(leaf, f, t)
-        growth.append((k, int(leaf)))
-        ids_of[k] = trees[k].leaf_ids(Xb)  # only the tree that received the cut changes
-        contribs[k], margin = est._newton_step(trees[k], Xb, target, margin, contribs[k], w,
-                                               ids_of[k])
-        if est.backfit_sweeps:
-            margin = est._backfit(trees, contribs, Xb, target, w, est.backfit_sweeps, ids_of)
+            break
+        t = est._store_cut(f, cut)
+        bins = np.broadcast_to(np.arange(nb[f], dtype=np.uint8)[:, None], (nb[f], len(XT)))
+        growth.append((k, grown.split(k, at, f, t, est._goes_left(f, t, bins))))
+        trees = len(grown.trees) - 1
+        refit_after_cut(y, w, margin, scratch, grown.pos[:trees], grown.value[:trees], k,
+                        est.base_margin_, est.lam_, est.learning_rate_,
+                        np.inf if cap is None else cap, est.backfit_sweeps)
     est.growth_ = growth
-    return trees
+    return grown.finished()
 
 
 class BoostedOptimalTrees(_AdditiveTrees):
