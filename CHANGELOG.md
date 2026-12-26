@@ -36,6 +36,7 @@ models with categorical columns were wrong in 0.3.0 and are fixed.
   the precision of that model; they were rounded to float32.
 - `set_cut`, `split_leaf` and `add_stump` read `-inf` as the cut that separates missing values, which
   is how `cut_alternatives` and `get_trees` write it; they used the first numeric cut instead.
+  A branch that such an edit leaves without possible rows reads "x > 3 and x is missing".
 - One Interleaved Tree Model instead of three classes; predictions and exports did not change:
   - `InterleavedTreeClassifier` takes `categorical_features` (default `None`: every column is a
     number, as before) and the `cat_*` settings. `CategoricalInterleavedTreeClassifier` is the
@@ -77,13 +78,14 @@ models with categorical columns were wrong in 0.3.0 and are fixed.
   two win counts in `docs/BENCHMARKS.md`. `tools/reproduce_benchmark.py` fits the ITM again on ten
   public datasets and compares with the recorded AUC. New notebook `06_near_equivalent_models`.
 - `lam=0` works in `InterleavedTreeClassifier`, `refit_leaves` and `cut_alternatives`, with any
-  `min_weight` and with categorical columns; it raised `ZeroDivisionError`.
+  `min_weight` and with categorical columns; it raised `ZeroDivisionError`. A model fitted with
+  `lam=0` is also refitted with 0 by default, not 1.
 - With a categorical or ordered-text column, `InterleavedTreeClassifier` now treats the rest of the
   data as it does without one:
   - Rows with zero weight no longer reach the bins, the kept categories or the missing-value flags.
     Models fitted with such rows can change.
   - An infinite value, or one outside the float32 range, in a numeric column is refused in `fit` and
-    in prediction; it was accepted.
+    in prediction, even in a row with zero weight; it was accepted.
   - Weights whose sum exceeds the float64 range are refused; every prediction was NaN.
 - Deprecated, to be removed in 0.5: the name `CategoricalFIGSClassifier`, and
   `AdditiveTreeBooster.scorecard()` (use `rules()`).

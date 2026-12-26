@@ -135,6 +135,9 @@ class ScorecardMixin(BinnedSumMixin):
                                 )
                         elif hi is None:
                             conds.append(f"{nm} is present" if lo == 0 else f"{nm} > {cut(lo)}")
+                        elif hi == 0:  # an edited branch that no row reaches
+                            low = f"{nm} is present" if lo == 0 else f"{nm} > {cut(lo)}"
+                            conds.append(f"{low} and {nm} is missing")
                         else:
                             low = "" if lo == 0 else f"{cut(lo)} < "
                             conds.append(f"{low}{nm} <= {cut(hi)}")

@@ -92,6 +92,10 @@ def leaf_rules(tree, edges, names=None, nan_features=None, precision=6):
             elif hi is None:
                 conds.append(f"{nm} is present" if lo == 0 else
                              f"{nm} > {_fmt(bin_threshold(edges[f], lo), precision)}")
+            elif hi == 0:  # an edited branch that no row reaches
+                low = f"{nm} is present" if lo == 0 else \
+                    f"{nm} > {_fmt(bin_threshold(edges[f], lo), precision)}"
+                conds.append(f"{low} and {nm} is missing")
             else:
                 low = "" if lo == 0 else f"{_fmt(bin_threshold(edges[f], lo), precision)} < "
                 conds.append(f"{low}{nm} <= {_fmt(bin_threshold(edges[f], hi), precision)}")
@@ -191,7 +195,8 @@ class InterpretableSumMixin(ScorecardMixin):
                 conds.append(f"{nm} IS NOT NULL" if lo == 0 else
                              f"{nm} > {self._sql_threshold(f, lo)}")
                 if hi is not None:
-                    conds.append(f"{nm} <= {self._sql_threshold(f, hi)}")
+                    conds.append(f"{nm} IS NULL" if hi == 0 else
+                                 f"{nm} <= {self._sql_threshold(f, hi)}")
         return conds
 
     # ------------------------------------------------------------ trees

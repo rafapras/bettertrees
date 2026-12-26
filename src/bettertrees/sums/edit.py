@@ -228,6 +228,11 @@ class TreeEditMixin(BinnedSumMixin):
             raise ValueError("y has labels not seen at fit time.")
         return Xb, target, as_weights(sample_weight, len(Xb))
 
+    def _refit_lam(self, lam):
+        """The penalty of a refit: ``lam``, else the fitted one (0 included), else 1."""
+        lam = getattr(self, "lam_", None) if lam is None else lam
+        return 1.0 if lam is None else lam
+
     def _refit_binned(self, Xb, target, w, lam, sweeps, trees=None, refit_base=True,
                       monotone=None, ids=None):
         """Newton backfitting of the leaves of ``trees`` (indices; None = all) and,
@@ -402,7 +407,7 @@ class TreeEditMixin(BinnedSumMixin):
         ``monotone``: {feature (index or name): +1 increasing / -1 decreasing};
         every Newton step is projected, so the result is monotone. Returns self."""
         Xb, target, w = self._binned_data(X, y, sample_weight)
-        lam = lam if lam is not None else (getattr(self, "lam_", None) or 1.0)
+        lam = self._refit_lam(lam)
         if trees is not None:
             for k in trees:
                 self._check_node(k, 0)
@@ -478,7 +483,7 @@ class TreeEditMixin(BinnedSumMixin):
         import copy
         t = self._check_node(tree, node, internal=True)
         Xb, target, w = self._binned_data(X, y, sample_weight)
-        lam = lam if lam is not None else (getattr(self, "lam_", None) or 1.0)
+        lam = self._refit_lam(lam)
         rows = self._rows_at(t, node, Xb)
         others = self.base_margin_ + sum(
             (u.value[self._node_ids(u, Xb)] for j, u in enumerate(self.trees_) if j != tree),

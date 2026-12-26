@@ -202,6 +202,8 @@ def _move(model, search, banned, max_shift, n_alternatives, rng):
     if rng.random() < 0.5:  # shift: a few bins, or one category to the other side
         n_bins = int(model._n_bins()[f])
         if model._is_categorical(f):
+            if n_bins <= 2:  # always missing in training: no category to move
+                return None
             new_f, new = f, tuple(sorted(set(spec) ^ {int(rng.integers(2, n_bins))}))
             cap, size = model.max_subset_size, sum(c >= 2 for c in new)
             if cap is not None and min(size, n_bins - 2 - size) > cap:

@@ -145,6 +145,15 @@ def test_wrong_questions_are_refused(case, found):
         rashomon_set(SumOfOptimalTrees().fit(numbers, args[1]), numbers, args[1], numbers, args[1])
 
 
+def test_a_cut_on_a_column_that_was_always_missing_does_not_stop_the_search():
+    X, y = credit(1200)
+    X = X.assign(city=pd.Series([None] * len(X), dtype=object))
+    model = BudgetClassifier(3).fit(X[:800], y[:800])
+    model.add_stump("city", [None], 0.1, 0.0)
+    found = rashomon_set(model, X[:800], y[:800], X[800:], y[800:], epsilon=0.05, n_moves=60)
+    assert len(found) > 1
+
+
 @pytest.mark.parametrize("metric", ["auc", "log_loss"])
 def test_the_unit_of_the_validation_weights_does_not_matter(case, metric):
     model, (X, y, X_val, y_val), X_new, y_new = case

@@ -298,11 +298,18 @@ def _to_float32_col(col, n):
                 return pd.to_numeric(col, errors="coerce").to_numpy(dtype=np.float32)
     except Exception:
         pass
-    return np.fromiter(
-        (np.nan if _is_missing_scalar(v) else float(v) for v in col),
-        count=n,
-        dtype=np.float32,
-    )
+    values = (np.nan if _is_missing_scalar(v) else float(v) for v in col)
+    with np.errstate(over="ignore"):
+        return np.fromiter(values, count=n, dtype=np.float32)
+
+
+def _refuse_inf(col, n):
+    """The check of ``_cast_input`` for a column that is otherwise not read."""
+    try:
+        values = _to_float32_col(col, n)
+    except (TypeError, ValueError):  # text in a row without weight
+        return
+    _cast_input(values, np.float32)
 
 
 def _fit_cat_col(col, n, max_categories):
@@ -660,7 +667,7 @@ class MixedColumns:
         w = _check_sample_weight(sample_weight, np.empty((n, 1)), dtype=np.float64,
                                  ensure_non_negative=True)
         _weight_total(w)
-        active = w > 0
+        active, all_rows = w > 0, (col_arrays, n)
         if not active.all():  # rows without weight must not reach the bins or the categories
             X = X[active] if hasattr(X, "columns") else np.asarray(X)[active]
             _, _, col_arrays = self._extract_columns(X, reset=True)
@@ -691,6 +698,9 @@ class MixedColumns:
 
         num_cols = [j for j in range(p) if not is_cat[j]]
         if num_cols:
+            if not active.all():
+                for j in set(num_cols) - guarded:
+                    _refuse_inf(all_rows[0][j], all_rows[1])
             X_num = np.empty((n, len(num_cols)), dtype=np.float32)
             for idx_num, j in enumerate(num_cols):
                 if j in guarded:
@@ -1136,8 +1146,10 @@ class MixedColumns:
                     return f"{nm} is missing"
                 nan_ok = nan is not None and bool(nan[f])
                 return f"({nm} <= {text(hi)} or missing)" if nan_ok else f"{nm} <= {text(hi)}"
-            if hi is None:
-                return f"{nm} is present" if lo == 0 else f"{nm} > {text(lo)}"
+            if hi is None or hi == 0:
+                low = f"{nm} is present" if lo == 0 else f"{nm} > {text(lo)}"
+                # hi == 0: an edited branch that no row reaches
+                return low if hi is None else f"{low} and {nm} is missing"
             low = "" if lo == 0 else f"{text(lo)} < "
             return f"{low}{nm} <= {text(hi)}"
 

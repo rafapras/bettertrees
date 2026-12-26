@@ -101,6 +101,11 @@ def test_bad_numbers_are_refused_next_to_categories(kind):
             BudgetClassifier(4).fit(bad, y)
         with pytest.raises(ValueError, match="infinity"):
             model.predict_proba(bad)
+        with pytest.raises(ValueError, match="infinity"):  # also in a row without weight
+            BudgetClassifier(4).fit(bad, y, sample_weight=np.r_[0, np.ones(399)])
+        with warnings.catch_warnings(), pytest.raises(ValueError, match="infinity"):
+            warnings.simplefilter("error")
+            BudgetClassifier(4).fit(bad.to_numpy(dtype=object), y)
 
 
 @pytest.mark.parametrize("make, bad", [

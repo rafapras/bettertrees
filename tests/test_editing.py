@@ -4,7 +4,7 @@ import copy
 
 import numpy as np
 import pytest
-from support import SUMS, credit, fit_categorical, log_loss, score, sigmoid
+from support import SUMS, assert_outputs_agree, credit, fit_categorical, log_loss, score, sigmoid
 
 from bettertrees import BudgetClassifier, InterleavedTreeClassifier
 
@@ -79,6 +79,31 @@ def test_refitted_leaves_are_the_observed_rates(any_model):
     p = model.predict_proba(X)[:, 1]
     for v in np.unique(leaf):
         assert p[leaf == v] == pytest.approx(np.clip(y[leaf == v].mean(), 1e-6, 1), abs=1e-4)
+
+
+def test_a_refit_keeps_the_penalty_of_the_fit_even_when_it_is_zero():
+    X, y = credit(200)
+    fit = lambda: InterleavedTreeClassifier(max_splits=4, lam=0.0).fit(X, y)
+    score_with = lambda **lam: fit().refit_leaves(X, y, sweeps=2, **lam).decision_function(X)
+    np.testing.assert_array_equal(score_with(), score_with(lam=0.0))
+    assert np.abs(score_with() - score_with(lam=1.0)).max() > 1e-4
+    model = fit()
+    assert (model.cut_alternatives(X, y, 0, 0, sweeps=1)
+            == model.cut_alternatives(X, y, 0, 0, sweeps=1, lam=0.0))
+
+
+@pytest.mark.parametrize("kind, column, cut", [
+    ("numeric", "age", 0.0), ("numeric", "age", -np.inf), ("text", "age", 0.0),
+    ("dates", "when", "2024-0600000"), ("dates", "when", -np.inf)])
+def test_a_branch_no_row_reaches_can_be_read_and_exported(kind, column, cut):
+    X, y = credit(kind=kind)
+    model = BudgetClassifier(4).fit(X, y)
+    tree, _ = model.add_stump(column, cut, 0.1, 0.2)
+    model.split_leaf(tree, 2, column, -np.inf)  # "is missing", where missing never arrives
+    assert any(f"{column} is missing" in c for k, conds, _ in model.rules() if k == tree
+               for c in conds)
+    assert "inf" not in model.explain() + model.to_sql()
+    assert_outputs_agree(model, X)
 
 
 @pytest.mark.parametrize("name", SUMS)
