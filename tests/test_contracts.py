@@ -89,6 +89,20 @@ def test_bad_data_is_refused(name):
             make().fit(X, np.zeros(200, dtype=int))
 
 
+@pytest.mark.parametrize("kind", ["text", "category", "dates"])
+def test_bad_numbers_are_refused_next_to_categories(kind):
+    X, y = credit(400, kind=kind)
+    with pytest.raises(ValueError, match="sample_weight"):
+        BudgetClassifier(4).fit(X, y, sample_weight=np.full(400, 1e308))
+    model = BudgetClassifier(4).fit(X, y)
+    for value in (np.inf, -np.inf, 1e100):
+        bad = X.assign(age=np.r_[value, X["age"][1:]])
+        with pytest.raises(ValueError, match="infinity"):
+            BudgetClassifier(4).fit(bad, y)
+        with pytest.raises(ValueError, match="infinity"):
+            model.predict_proba(bad)
+
+
 @pytest.mark.parametrize("make, bad", [
     (FastDecisionTreeClassifier, [
         dict(max_bins=256), dict(max_depth=0), dict(min_samples_leaf=0), dict(max_leaf_nodes=1),

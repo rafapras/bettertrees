@@ -52,7 +52,7 @@ def logistic_grad_hess(y, margin, w):
 
 @njit(cache=True)
 def _score(G, H, lam):
-    return G * G / (H + lam)
+    return G * G / (H + lam) if H + lam > 0.0 else 0.0  # lam = 0 and a side without rows
 
 
 @njit(cache=True, parallel=True)

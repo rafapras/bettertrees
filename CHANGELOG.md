@@ -76,7 +76,15 @@ models with categorical columns were wrong in 0.3.0 and are fixed.
   limit; its column of 64 cuts was corrected (one dataset with too few events is out), and so were
   two win counts in `docs/BENCHMARKS.md`. `tools/reproduce_benchmark.py` fits the ITM again on ten
   public datasets and compares with the recorded AUC. New notebook `06_near_equivalent_models`.
-- `lam=0` works in `InterleavedTreeClassifier` and `refit_leaves`; it raised `ZeroDivisionError`.
+- `lam=0` works in `InterleavedTreeClassifier`, `refit_leaves` and `cut_alternatives`, with any
+  `min_weight` and with categorical columns; it raised `ZeroDivisionError`.
+- With a categorical or ordered-text column, `InterleavedTreeClassifier` now treats the rest of the
+  data as it does without one:
+  - Rows with zero weight no longer reach the bins, the kept categories or the missing-value flags.
+    Models fitted with such rows can change.
+  - An infinite value, or one outside the float32 range, in a numeric column is refused in `fit` and
+    in prediction; it was accepted.
+  - Weights whose sum exceeds the float64 range are refused; every prediction was NaN.
 - Deprecated, to be removed in 0.5: the name `CategoricalFIGSClassifier`, and
   `AdditiveTreeBooster.scorecard()` (use `rules()`).
 - The tests were rewritten around what a user can observe; see `tests/README.md`.

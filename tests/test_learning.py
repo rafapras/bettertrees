@@ -201,6 +201,25 @@ def test_a_row_without_weight_does_not_exist(name):
     np.testing.assert_array_equal(joined.decision_function(X), alone.decision_function(X))
 
 
+@pytest.mark.parametrize("kind", ["text", "category", "dates"])
+def test_a_category_without_weight_does_not_exist(kind):
+    X, y = credit(1500, kind=kind)
+    junk = pd.DataFrame({c: [-1000.0, np.nan] * 2000 for c in X.columns[:3]})
+    for c in X.columns[3:]:
+        junk[c] = [f"junk {k % 300}" for k in range(4000)]
+    every = pd.concat([X.astype({"city": object}), junk], ignore_index=True)
+    if kind == "category":
+        every["city"] = every["city"].astype("category")
+    w = np.r_[np.random.default_rng(1).uniform(0.5, 2, 1500), np.zeros(4000)]
+    alone = BudgetClassifier(12).fit(X, y, sample_weight=w[:1500])
+    for table in (every, every.to_numpy(dtype=object)):
+        joined = BudgetClassifier(12).fit(table, np.r_[y, np.ones(4000, int)], sample_weight=w)
+        same = X if table is every else X.to_numpy(dtype=object)
+        np.testing.assert_array_equal(joined.decision_function(same), alone.decision_function(X))
+        names = list(X.columns)
+        assert joined.to_dict(feature_names=names) == alone.to_dict(feature_names=names)
+
+
 def test_weights_and_soft_targets_mean_what_they_say():
     X, y = _coarse(2, n=300)
     model = lambda: InterleavedTreeClassifier(max_splits=5, lam=1.0, min_weight=5)
@@ -227,9 +246,15 @@ def test_the_model_does_not_depend_on_the_number_of_threads(kind):
     assert fits[0] == fits[1] == fits[2]
 
 
-def test_a_model_without_penalty_can_be_fitted_and_refitted():
-    X, y = credit()
-    model = InterleavedTreeClassifier(max_splits=6, lam=0.0).fit(X, y)
+@pytest.mark.parametrize("kind", ["numeric", "text", "dates"])
+@pytest.mark.parametrize("limits", [{}, dict(min_weight=0.0),
+                                    dict(min_weight=0.0, cat_smooth=0.0, min_cat_weight=0.0)])
+def test_a_model_without_penalty_can_be_fitted_and_refitted(kind, limits):
+    X, y = credit(kind=kind)
+    model = InterleavedTreeClassifier(max_splits=6, lam=0.0, categorical_features="auto",
+                                      **limits).fit(X, y)
+    assert np.isfinite(model.decision_function(X)).all()
+    model.cut_alternatives(X, y, 0, 0)
     before = log_loss(y, model.decision_function(X))
     assert model.n_splits_ == 6
     assert log_loss(y, model.refit_leaves(X, y, lam=0.0).decision_function(X)) <= before

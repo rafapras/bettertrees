@@ -130,7 +130,8 @@ class _Search:
         keep = self.w > 0
         if not keep.all():
             self.Xb, self.target, self.w = self.Xb[keep], self.target[keep], self.w[keep]
-        self.Xv, self.yv, self.wv = model._binned_data(X_val, y_val, w_val)
+        self.Xv, self.yv, wv = model._binned_data(X_val, y_val, w_val)
+        self.wv = _unit(wv)
         self.rows, self.rows_val = _Rows(self.Xb), _Rows(self.Xv)
         self.epsilon, self.metric, self.sweeps = float(epsilon), metric, int(sweeps)
         self.monotone = model._constraints(monotone)
@@ -155,6 +156,12 @@ class _Search:
 
     def accepts(self, record):
         return np.isfinite(record["delta"]) and record["delta"] <= self.epsilon
+
+
+def _unit(w):
+    """``w`` times the power of two that brings its largest value near 1: the same scores, but
+    products of sums of weights stay within float64."""
+    return np.ldexp(w, -int(np.frexp(w.max())[1]))
 
 
 def _auc(y, score, w):
@@ -437,7 +444,7 @@ class RashomonSet:
         ``within`` tells which ones are still inside ``epsilon`` there."""
         import pandas as pd
         Xb, target, w = self.reference_._binned_data(X, y, sample_weight)
-        w = as_weights(w, len(Xb))
+        w = _unit(as_weights(w, len(Xb)))
         ref = _scores(target, _margin(self.reference_, Xb), w)
         rows = []
         for model in self:

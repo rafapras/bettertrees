@@ -30,7 +30,7 @@ from numba import njit
 
 from .._typing import ArrayLike, FeatureNames, FloatArray
 from ..bins import fit_bin_edges, transform_bins_row_major
-from ._common import as_target, bin_threshold, threads_for
+from ._common import _cast_input, _weight_total, as_target, bin_threshold, threads_for
 from ._kernels import hist_1d
 from .edit import _key
 from .profiles import _num
@@ -40,7 +40,7 @@ MAX_CAT_CODES = 253
 
 @njit(cache=True)
 def _cat_score(G, H, lam):
-    return G * G / (H + lam)
+    return G * G / (H + lam) if H + lam > 0.0 else 0.0  # lam = 0 and a side without rows
 
 
 @njit(cache=True)
@@ -283,17 +283,19 @@ def _is_cat_dtype(dtype):
 
 
 def _to_float32_col(col, n):
-    """Fast C-level numeric column conversion preserving NaN."""
+    """Fast C-level numeric column conversion preserving NaN; what does not fit becomes inf."""
     dtype = getattr(col, "dtype", None)
     if dtype is not None and getattr(dtype, "kind", "") in ("f", "i", "u", "b"):
-        arr = np.asarray(col, dtype=np.float32)
+        with np.errstate(over="ignore"):
+            arr = np.asarray(col, dtype=np.float32)
         if arr.shape == (n,):
             return arr
     try:
         import pandas as pd
 
         if isinstance(col, pd.Series):
-            return pd.to_numeric(col, errors="coerce").to_numpy(dtype=np.float32)
+            with np.errstate(over="ignore"):
+                return pd.to_numeric(col, errors="coerce").to_numpy(dtype=np.float32)
     except Exception:
         pass
     return np.fromiter(
@@ -639,7 +641,6 @@ class MixedColumns:
         from sklearn.utils.multiclass import check_classification_targets, type_of_target
         from sklearn.utils.validation import _check_sample_weight
 
-        cat_idx = set(self._resolve_cat_indices(X))
         n, p, col_arrays = self._extract_columns(X, reset=True)
         y_arr = np.asarray(y)
         if len(y_arr) != n:
@@ -658,8 +659,13 @@ class MixedColumns:
         target = encoded.astype(np.float64) if y_soft is None else as_target(y_soft, n)
         w = _check_sample_weight(sample_weight, np.empty((n, 1)), dtype=np.float64,
                                  ensure_non_negative=True)
-        if not w.sum() > 0:
-            raise ValueError("sample_weight sums to zero.")
+        _weight_total(w)
+        active = w > 0
+        if not active.all():  # rows without weight must not reach the bins or the categories
+            X = X[active] if hasattr(X, "columns") else np.asarray(X)[active]
+            _, _, col_arrays = self._extract_columns(X, reset=True)
+            target, w, n = target[active], w[active], int(active.sum())
+        cat_idx = set(self._resolve_cat_indices(X))
 
         self._ord_vocabs = {}
         if self.categorical_features == "auto" and float(self.min_cat_coverage) > 0.0:
@@ -693,7 +699,7 @@ class MixedColumns:
                     X_num[:, idx_num] = ranks
                 else:
                     X_num[:, idx_num] = _to_float32_col(col_arrays[j], n)
-            X_num32 = np.ascontiguousarray(X_num, dtype=np.float32)
+            X_num32 = _cast_input(X_num, np.float32)
             num_edges = fit_bin_edges(X_num32, self.max_bins, threads_for(X_num32, 2_000_000))
             Xb_num = transform_bins_row_major(X_num32, num_edges, threads_for(X_num32, 500_000))
             for idx_num, j in enumerate(num_cols):
@@ -729,7 +735,7 @@ class MixedColumns:
                 else:
                     X_num[:, idx_num] = _to_float32_col(col_arrays[j], n)
             num_edges = tuple(self.bin_edges_[j] for j in num_cols)
-            X_num32 = np.ascontiguousarray(X_num, dtype=np.float32)
+            X_num32 = _cast_input(X_num, np.float32)
             Xb_num = transform_bins_row_major(X_num32, num_edges, threads_for(X_num32, 500_000))
             for idx_num, j in enumerate(num_cols):
                 Xb[:, j] = Xb_num[:, idx_num]
@@ -895,6 +901,8 @@ class MixedColumns:
         if not 0 <= feature < len(self.bin_edges_):
             raise IndexError(f"feature {feature} out of range.")
         if feature in self._ord_vocabs:
+            if isinstance(threshold, Real) and threshold == -np.inf:  # the cut "is missing"
+                return super()._snap(feature, threshold)
             rank = float(np.searchsorted(self._ord_vocabs[feature], str(threshold)))
             b, _ = super()._snap(feature, rank)
             return b, str(self._ord_text(feature, b))

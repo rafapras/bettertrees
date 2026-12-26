@@ -143,3 +143,17 @@ def test_wrong_questions_are_refused(case, found):
     numbers = args[0][["age", "twin"]]
     with pytest.raises(TypeError):
         rashomon_set(SumOfOptimalTrees().fit(numbers, args[1]), numbers, args[1], numbers, args[1])
+
+
+@pytest.mark.parametrize("metric", ["auc", "log_loss"])
+def test_the_unit_of_the_validation_weights_does_not_matter(case, metric):
+    model, (X, y, X_val, y_val), X_new, y_new = case
+    w = np.random.default_rng(3).uniform(0.5, 2, len(y_val))
+    search = lambda unit: rashomon_set(model, X, y, X_val, y_val, metric=metric, n_moves=10,
+                                       sample_weight_val=w * unit)
+    plain = search(1.0)
+    for unit in (2.0**-1000, 2.0**660, 2.0**1010):
+        other = search(unit)
+        pd.testing.assert_frame_equal(other.summary(), plain.summary())
+        pd.testing.assert_frame_equal(other.evaluate(X_new, y_new, w * unit),
+                                      plain.evaluate(X_new, y_new, w))

@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
-from support import credit, fit_categorical, log_loss, sigmoid
+from support import assert_outputs_agree, credit, fit_categorical, log_loss, sigmoid
 
 from bettertrees import (
     BudgetClassifier,
@@ -82,6 +82,12 @@ def test_a_cut_on_ordered_text_is_written_as_text():
     tree, used = model.add_stump("when", "2024-0600000", 1.0, 0.0)
     np.testing.assert_allclose(model.decision_function(X) - base, X["when"] <= used, atol=1e-12)
     assert any(used in c for k, conds, _ in model.rules() if k == tree for c in conds)
+    X = X.assign(when=X["when"].where(np.arange(len(X)) % 7 > 0, None))
+    base = model.decision_function(X)
+    tree, used = model.add_stump("when", -np.inf, 1.0, 0.0)  # -inf: the cut "is missing"
+    assert used == -np.inf
+    np.testing.assert_allclose(model.decision_function(X) - base, X["when"].isna(), atol=1e-12)
+    assert_outputs_agree(model, X)
 
 
 def test_the_model_has_one_behaviour_under_its_three_names():
