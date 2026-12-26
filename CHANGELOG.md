@@ -1,5 +1,86 @@
 # Changelog
 
+## 0.4.0 (2026-12-26)
+
+The ITM predicts exactly as in 0.3.0 and fits 2 to 3 times faster; `rashomon_set` is new; exports of
+models with categorical columns were wrong in 0.3.0 and are fixed.
+
+- New `rashomon_set(model, X, y, X_val, y_val)`: other models of at most the same size whose
+  held-out log-loss (or AUC) is within `epsilon` of the reference, found by growing it again
+  without each feature and by changing one cut at a time. Accepts forbidden features
+  (`exclude`) and monotone constraints. The `RashomonSet` it returns is a sequence of fitted
+  models with `summary`, `removals`, `importance`, `decisions`, `diff`, `without` and
+  `evaluate`.
+- Fixed, in models with categorical columns (`CategoricalInterleavedTreeClassifier`, chosen by
+  `BudgetClassifier` when a DataFrame has text columns). These methods read the categorical cuts
+  as numeric ones: with text columns most of them raised an error, but **with integer category
+  codes they returned wrong results without warning**:
+  - `refit_leaves`, `prune(..., X)`, `cut_alternatives` and `rashomon_mcr`;
+  - `segments`, `profiles`, `plot_profiles`, `plot_trees` and `plot_shapes`;
+  - `to_dict`, `get_trees` and `to_shap_model`, which exported a wrong cut. **Export again any
+    JSON or SHAP model with categorical columns made by 0.3.0** (`explain`, `rules`, `to_sql` and
+    the predictions were right).
+- `to_dict` writes schema 2 when a column is categorical or ordered text; numeric models keep
+  schema 1. `tools/predict_export.py` runs both. See `docs/export.md`.
+- `to_shap_input(X)`: the numeric matrix to give SHAP together with `to_shap_model()`.
+- `set_cut`, `split_leaf` and `add_stump` accept a set of categories, or a text threshold in
+  columns of ordered text, whose rules now show the text instead of its position.
+- `to_sql` quotes column names that are reserved words (`when`, `order`, `group`, ...); the query
+  was a syntax error.
+- `InterleavedTreeClassifier` and `CategoricalInterleavedTreeClassifier` refuse a negative
+  `max_splits` or `max_trees`, a NaN or negative `lam`, and invalid `min_weight`, `learning_rate`,
+  `backfit_sweeps` and `max_delta_step`. They used to fit a model without cuts, or a meaningless
+  one, in silence.
+- `CategoricalInterleavedTreeClassifier` raises `NotFittedError` when used before `fit`.
+- `to_sql` of a model imported from LightGBM, CatBoost or scikit-learn writes its cuts in float64,
+  the precision of that model; they were rounded to float32.
+- `set_cut`, `split_leaf` and `add_stump` read `-inf` as the cut that separates missing values, which
+  is how `cut_alternatives` and `get_trees` write it; they used the first numeric cut instead.
+- One Interleaved Tree Model instead of three classes; predictions and exports did not change:
+  - `InterleavedTreeClassifier` takes `categorical_features` (default `None`: every column is a
+    number, as before) and the `cat_*` settings. `CategoricalInterleavedTreeClassifier` is the
+    same model with `"auto"` as the default.
+  - `BudgetClassifier` is an `InterleavedTreeClassifier` instead of a wrapper, so editors and type
+    checkers see all its methods. `model_` still works and is now the estimator itself: the type of
+    `model_` changed. Models pickled by 0.3.0 load and predict the same.
+- Faster, with the same models to the last bit, on an 8-core laptop:
+  - `BudgetClassifier` and `InterleavedTreeClassifier` fit 2 to 3 times faster (1M x 31, 16 cuts:
+    5.8 s to 1.7 s; 2k x 10, 8 cuts: 4.9 ms to 1.9 ms). The search reads the rows in blocks that
+    fit the cache, keeps the leaf weights that a cut does not change, and runs without threads on
+    small data;
+  - finding the bin edges is compiled, for every estimator that bins (15 to 20 times faster on
+    200k x 30), and so is applying them (6 times faster on one thread);
+  - `rashomon_set` tries 2.6 times more models per second; `refit_leaves` is compiled.
+- `FastDecisionTreeClassifier` and `FastDecisionTreeClassifierCV` fit faster (one thread, on a
+  busy laptop): 200k x 30 without a leaf limit, 4.0 s to 0.83 s with the histogram engine and
+  7.2 s to 2.2 s with the exact one; with 16 leaves, 0.48 s to 0.31 s and 1.4 s to 0.69 s. The CV
+  class on 20k x 20: 1.6 s to 0.28 s. The tree grows in compiled code, a large node gets its
+  histograms by subtraction, the exact engine sorts each column once, and applying the bin edges
+  (every estimator that bins) is 2.5 times faster with the same bins.
+  - **Some trees change, only where cuts tie.** Two cuts whose gains are equal up to rounding may be
+    decided the other way, with either engine and any weights, and a cut that gains nothing may
+    appear or disappear. Below such a cut the tree, and so its predictions, can differ. This is
+    rare in small trees and common in trees grown without a leaf limit, whose small nodes tie
+    often. The held-out loss does not move on average.
+  - The first fit after installing takes longer, since there is more to compile (about 15 s for
+    the histogram engine instead of 8 s). The exact engine uses more memory: 8 bytes per value
+    of `X` while it fits.
+  - The scan no longer stops early with `gain_tolerance=0`, where that never changed the tree, and
+    `reuse_parent_histograms` has no effect any more. With a positive `gain_tolerance` the tree
+    no longer depends on `n_jobs`.
+  - `fit_stats_` no longer has `search_seconds`, `partition_seconds` and
+    `histogram_reuse_terminal_saves`; the candidate counters count only the cuts really scored.
+- The single tree accepts weights of any magnitude; it raised `ZeroDivisionError` with the
+  histogram engine when their squares were zero (around 1e-162).
+- Documentation: the README says how much AUC the budget costs against a LightGBM without a size
+  limit; its column of 64 cuts was corrected (one dataset with too few events is out), and so were
+  two win counts in `docs/BENCHMARKS.md`. `tools/reproduce_benchmark.py` fits the ITM again on ten
+  public datasets and compares with the recorded AUC. New notebook `06_near_equivalent_models`.
+- `lam=0` works in `InterleavedTreeClassifier` and `refit_leaves`; it raised `ZeroDivisionError`.
+- Deprecated, to be removed in 0.5: the name `CategoricalFIGSClassifier`, and
+  `AdditiveTreeBooster.scorecard()` (use `rules()`).
+- The tests were rewritten around what a user can observe; see `tests/README.md`.
+
 ## 0.3.0 (2026-11-26)
 
 - Faster `InterleavedTreeClassifier` (`FIGSClassifier`) via a fused L1-resident

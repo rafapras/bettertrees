@@ -131,7 +131,7 @@ def _best_one_level(X, X_binned, y, weights, rows, edges, n_classes,
     rows = np.ascontiguousarray(rows, dtype=np.int64)
     if splitter == "hist":
         parent_mass = (None if prebuilt_histograms is None else
-                       prebuilt_histograms[0][0].sum(axis=0))
+                       prebuilt_histograms[0, :, :n_classes].sum(axis=0))
         split = find_best_split_hist(
             X_binned, y, weights, rows, 0, len(rows), edges, n_classes,
             min_samples_leaf, feature_order, search_stopping="off",
@@ -222,9 +222,7 @@ def _solve_block(X, X_binned, y, weights, rows, edges, n_classes,
             smaller_histograms = _build_histograms_for_node(
                 X_binned, y, weights, smaller_rows, 0, len(smaller_rows),
                 edges, n_classes)
-            larger_histograms = (
-                parent_histograms[0] - smaller_histograms[0],
-                parent_histograms[1] - smaller_histograms[1])
+            larger_histograms = parent_histograms - smaller_histograms
             if smaller_left:
                 left_histograms, right_histograms = (
                     smaller_histograms, larger_histograms)

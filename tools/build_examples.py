@@ -362,7 +362,7 @@ NB["05_categorical_and_sql"] = [
     new_markdown_cell("""\
 # Native categorical splits, unseen categories and SQL export
 
-`BudgetClassifier` automatically uses `CategoricalInterleavedTreeClassifier` when given
+`BudgetClassifier` finds the categorical columns by itself when given
 a DataFrame with categorical or string columns. It orders categories by smoothed Newton
 ratio with MDL regularization, separates missing values (`NaN`) from unseen test-time
 categories, keeps near-unique timestamp strings ordered via a coverage guardrail, and
@@ -388,22 +388,21 @@ Xm_tr, Xm_te, ym_tr, ym_te = train_test_split(
     new_markdown_cell("""\
 ## Automatic categorical detection & bounded rule length
 
-`BudgetClassifier` handles categoricals automatically; passing `max_subset_size=2` on
-`CategoricalInterleavedTreeClassifier` keeps every categorical rule compact (at most 2
-listed categories per split). Near-unique ISO-8601 timestamps (`application_ts`) trigger
-the automatic coverage guardrail and stay chronologically ordered."""),
+`BudgetClassifier` handles categoricals automatically. `InterleavedTreeClassifier` is the same
+model with every setting exposed: `categorical_features="auto"` finds the columns, and
+`max_subset_size=2` keeps every categorical rule compact (at most 2 listed categories per
+split). Near-unique ISO-8601 timestamps (`application_ts`) trigger the automatic coverage
+guardrail and stay chronologically ordered."""),
     new_code_cell("""\
-from bettertrees import BudgetClassifier, CategoricalInterleavedTreeClassifier
+from bettertrees import BudgetClassifier, InterleavedTreeClassifier
 
 auto_model = BudgetClassifier(max_splits=8).fit(Xm_tr, ym_tr)
-compact_cat = CategoricalInterleavedTreeClassifier(
-    max_splits=8, max_delta_step=4.0, max_subset_size=2
+compact_cat = InterleavedTreeClassifier(
+    max_splits=8, max_delta_step=4.0, categorical_features="auto", max_subset_size=2
 ).fit(Xm_tr, ym_tr)
-print("Auto model type:", type(auto_model.model_).__name__)
 print("Auto AUC:", round(roc_auc_score(ym_te, auto_model.predict_proba(Xm_te)[:, 1]), 4))
 print("Compact (max_subset_size=2) AUC:",
       round(roc_auc_score(ym_te, compact_cat.predict_proba(Xm_te)[:, 1]), 4))
-print("Guarded timestamp cols (ordered):", list(compact_cat._ord_vocabs.keys()))
 print("\\n" + compact_cat.explain())"""),
     new_markdown_cell("""\
 ## Missing vs unseen categories and exact SQLite verification
@@ -427,6 +426,66 @@ with sqlite3.connect(":memory:") as con:
     out = pd.read_sql(sql, con)
 max_diff = float(np.max(np.abs(out["p"].to_numpy() - compact_cat.predict_proba(probe)[:, 1])))
 print(f"\\nMax |SQL p - Python p| across 100 rows (incl. unseen & NULL): {max_diff:.2e}")"""),
+]
+
+NB["06_near_equivalent_models"] = [
+    new_markdown_cell("""\
+# One model, or many that are just as good?
+
+With a few cuts there is rarely a single best model. `rashomon_set` looks for others, of at most
+the same size, that predict about as well on held-out data. Three questions follow: which
+features can be replaced, which clients are decided by the choice of model, and which model to
+keep. The data are the simulated credit defaults of the other notebooks."""),
+    new_code_cell(SETUP),
+    new_markdown_cell("""\
+## Three samples
+
+Many models are tried on the validation data, so it flatters the ones it accepts. The test
+sample is left for the end."""),
+    new_code_cell("""\
+from bettertrees import BudgetClassifier, rashomon_set
+
+X_fit, X_val, y_fit, y_val = train_test_split(
+    X_train, y_train, test_size=0.3, random_state=0, stratify=y_train)
+model = BudgetClassifier(max_splits=8).fit(X_fit, y_fit)
+found = rashomon_set(model, X_fit, y_fit, X_val, y_val, epsilon=0.01)
+print(found)
+found.summary().head(8).round(4)"""),
+    new_markdown_cell("""\
+## Which features can be replaced?
+
+`removals` grows the model again without each feature. `delta` is how much worse the log-loss
+gets, relative to the reference, and `within` says whether that is inside `epsilon`."""),
+    new_code_cell("found.removals().round(4)"),
+    new_code_cell("found.importance(X_val).round(3)"),
+    new_markdown_cell("""\
+## Which clients depend on the choice?
+
+Suppose the 20% with the highest risk are declined. `always` and `never` are the same under
+every model found; `depends` changes with the model."""),
+    new_code_cell("""\
+decisions = found.decisions(X_test, capacity=0.2)
+print(decisions["status"].value_counts().to_string())
+decisions[decisions["status"] == "depends"].head().round(2)"""),
+    new_markdown_cell("""\
+## Choosing with a restriction, and paying the price knowingly
+
+Suppose age may not be used and risk may not increase with income. The reference stays the
+unrestricted model, so `delta` is the price of the restriction. The set may be empty: then
+nothing within `epsilon` was found."""),
+    new_code_cell("""\
+restricted = rashomon_set(model, X_fit, y_fit, X_val, y_val, epsilon=0.05,
+                          exclude=["age"], monotone={"income": -1})
+print(restricted)
+chosen = restricted[0]
+print(chosen.explain())"""),
+    new_markdown_cell("## The verdict comes from the third sample"),
+    new_code_cell("""\
+for name, m in {"reference": model, "restricted": chosen}.items():
+    p = m.predict_proba(X_test)[:, 1]
+    print(f"{name:11} log-loss {log_loss(y_test, p):.4f}  AUC {roc_auc_score(y_test, p):.4f}")
+still = found.evaluate(X_test, y_test)["within"]
+print(f"{still.sum()} of the {len(found)} models are still within epsilon on the test sample")"""),
 ]
 
 

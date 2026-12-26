@@ -14,9 +14,11 @@ from bettertrees import (
     FastDecisionTreeClassifierCV,
     InterleavedTreeClassifier,
     LightGBMRefitClassifier,
+    RashomonSet,
     SumOfOptimalTrees,
     as_tree_sum,
     from_lightgbm,
+    rashomon_set,
 )
 from bettertrees.sums import TreeSum, screen_features
 
@@ -57,7 +59,13 @@ def public_calls(X: NDArray[np.float64], y: NDArray[np.int64], frame: Any,
     segments: Any = figs.segments(frame)
     profiles: Any = budget.profiles(frame, kind="feasible")
 
+    near: RashomonSet = rashomon_set(budget, X, y, X, y, exclude=[0], n_moves=5)
+    member: InterleavedTreeClassifier = near[0]
+    near_scores: NDArray[np.float64] = near.scores(X)
+    decisions: Any = near.decisions(frame, capacity=0.2)
+
     # Keep every checked result live without actually fitting models in CI here.
     _ = (probabilities, leaves, text, rules, exported, contributions,
          compact, additive, optimal, refitted, imported, budget_cat, cat_model,
-         budget_model, budget_text, budget_scores, screening, converted, segments, profiles)
+         budget_model, budget_text, budget_scores, screening, converted, segments, profiles,
+         member, near_scores, decisions)
