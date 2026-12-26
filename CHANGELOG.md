@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-26)
+
+The ITM predicts exactly as in 0.3.0 and fits 2 to 3 times faster; `rashomon_set` is new; exports of
+models with categorical columns were wrong in 0.3.0 and are fixed.
 
 - New `rashomon_set(model, X, y, X_val, y_val)`: other models of at most the same size whose
   held-out log-loss (or AUC) is within `epsilon` of the reference, found by growing it again
@@ -69,6 +72,10 @@
     `histogram_reuse_terminal_saves`; the candidate counters count only the cuts really scored.
 - The single tree accepts weights of any magnitude; it raised `ZeroDivisionError` with the
   histogram engine when their squares were zero (around 1e-162).
+- Documentation: the README says how much AUC the budget costs against a LightGBM without a size
+  limit; its column of 64 cuts was corrected (one dataset with too few events is out), and so were
+  two win counts in `docs/BENCHMARKS.md`. `tools/reproduce_benchmark.py` fits the ITM again on ten
+  public datasets and compares with the recorded AUC. New notebook `06_near_equivalent_models`.
 - `lam=0` works in `InterleavedTreeClassifier` and `refit_leaves`; it raised `ZeroDivisionError`.
 - Deprecated, to be removed in 0.5: the name `CategoricalFIGSClassifier`, and
   `AdditiveTreeBooster.scorecard()` (use `rules()`).

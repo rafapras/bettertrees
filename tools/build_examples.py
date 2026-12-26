@@ -428,6 +428,66 @@ max_diff = float(np.max(np.abs(out["p"].to_numpy() - compact_cat.predict_proba(p
 print(f"\\nMax |SQL p - Python p| across 100 rows (incl. unseen & NULL): {max_diff:.2e}")"""),
 ]
 
+NB["06_near_equivalent_models"] = [
+    new_markdown_cell("""\
+# One model, or many that are just as good?
+
+With a few cuts there is rarely a single best model. `rashomon_set` looks for others, of at most
+the same size, that predict about as well on held-out data. Three questions follow: which
+features can be replaced, which clients are decided by the choice of model, and which model to
+keep. The data are the simulated credit defaults of the other notebooks."""),
+    new_code_cell(SETUP),
+    new_markdown_cell("""\
+## Three samples
+
+Many models are tried on the validation data, so it flatters the ones it accepts. The test
+sample is left for the end."""),
+    new_code_cell("""\
+from bettertrees import BudgetClassifier, rashomon_set
+
+X_fit, X_val, y_fit, y_val = train_test_split(
+    X_train, y_train, test_size=0.3, random_state=0, stratify=y_train)
+model = BudgetClassifier(max_splits=8).fit(X_fit, y_fit)
+found = rashomon_set(model, X_fit, y_fit, X_val, y_val, epsilon=0.01)
+print(found)
+found.summary().head(8).round(4)"""),
+    new_markdown_cell("""\
+## Which features can be replaced?
+
+`removals` grows the model again without each feature. `delta` is how much worse the log-loss
+gets, relative to the reference, and `within` says whether that is inside `epsilon`."""),
+    new_code_cell("found.removals().round(4)"),
+    new_code_cell("found.importance(X_val).round(3)"),
+    new_markdown_cell("""\
+## Which clients depend on the choice?
+
+Suppose the 20% with the highest risk are declined. `always` and `never` are the same under
+every model found; `depends` changes with the model."""),
+    new_code_cell("""\
+decisions = found.decisions(X_test, capacity=0.2)
+print(decisions["status"].value_counts().to_string())
+decisions[decisions["status"] == "depends"].head().round(2)"""),
+    new_markdown_cell("""\
+## Choosing with a restriction, and paying the price knowingly
+
+Suppose age may not be used and risk may not increase with income. The reference stays the
+unrestricted model, so `delta` is the price of the restriction. The set may be empty: then
+nothing within `epsilon` was found."""),
+    new_code_cell("""\
+restricted = rashomon_set(model, X_fit, y_fit, X_val, y_val, epsilon=0.05,
+                          exclude=["age"], monotone={"income": -1})
+print(restricted)
+chosen = restricted[0]
+print(chosen.explain())"""),
+    new_markdown_cell("## The verdict comes from the third sample"),
+    new_code_cell("""\
+for name, m in {"reference": model, "restricted": chosen}.items():
+    p = m.predict_proba(X_test)[:, 1]
+    print(f"{name:11} log-loss {log_loss(y_test, p):.4f}  AUC {roc_auc_score(y_test, p):.4f}")
+still = found.evaluate(X_test, y_test)["within"]
+print(f"{still.sum()} of the {len(found)} models are still within epsilon on the test sample")"""),
+]
+
 
 def build(run):
     for name, cells in NB.items():

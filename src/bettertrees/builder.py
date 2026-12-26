@@ -85,7 +85,7 @@ def grow_tree(X, y, weights, *, n_classes, max_depth, min_samples_leaf,
     if reuse_parent_histograms and not np.all(weights == 1.0):
         raise ValueError("Parent-child histogram reuse requires unit sample weights.")
     # Masses are squared: far from 1, a power of two brings them back exactly.
-    scale = 1.0 if 1e-60 < root_mass < 1e60 else ldexp(1.0, -frexp(root_mass)[1])
+    scale = 1.0 if 1e-60 < root_mass < 1e60 else ldexp(1.0, min(1023, -frexp(root_mass)[1]))
     exact_masses = root_mass < 2.0**53 and bool(np.all(weights == np.rint(weights)))
     if scale != 1.0:
         weights = weights * scale

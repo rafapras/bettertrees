@@ -109,6 +109,8 @@ def test_the_unit_of_the_weights_does_not_matter(splitter):
         splitter=splitter, min_samples_leaf=5, random_state=0).fit(X, y, w).predict_proba(X)
     for unit in (2.0**-540, 2.0**540):  # their squares are 0 and infinity
         np.testing.assert_array_equal(tree(w * unit), tree(w))
+    # the smallest floats keep few digits, but equal weights are still equal
+    np.testing.assert_array_equal(tree(np.full(len(X), 1e-320)), tree(np.ones(len(X))))
 
 
 def test_a_repeat_limit_holds_on_every_path():

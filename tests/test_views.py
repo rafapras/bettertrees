@@ -1,6 +1,7 @@
 """The scorecard views and plots say what the model computes."""
 
 import matplotlib
+import matplotlib.pyplot
 import numpy as np
 import pandas as pd
 import pytest

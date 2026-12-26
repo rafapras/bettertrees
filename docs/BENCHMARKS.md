@@ -1,6 +1,6 @@
 # Stacked Benchmark & Cost-Complexity Report (38 Datasets, 10k–1.66M Rows)
 
-This note summarizes the extended evaluation of `bettertrees` v0.3.0 across **38 binary
+This note summarizes the extended evaluation of `bettertrees` across **38 binary
 classification datasets** from OpenML/TabArena and Kaggle:
 
 - **10k–100k tier (28 datasets × 3 official splits = 84 splits)**: 16 categorical + 12 numeric
@@ -25,12 +25,19 @@ At **16 cuts** across the 10 large datasets (exact PR-AUC from held-out predicti
 | Method | Mean AUC | Mean PR-AUC | ΔPR vs ITM | W/T/L AUC vs ITM | Mean 4-core fit |
 |---|---:|---:|---:|:---:|---:|
 | **`InterleavedTreeClassifier` (no tuning)** | `0.8084` | **`0.5217`** | `0.00 pp` | — | **`2.38 s`** |
-| `RGF` (tuned) | `0.8099` | `0.5161` | `-0.56 pp` | `6 / 0 / 4` | `106.8 s` (`45×`) |
+| `RGF` (tuned) | `0.8099` | `0.5161` | `-0.56 pp` | `5 / 0 / 5` | `106.8 s` (`45×`) |
 | `XGBoost` (100 trials) | `0.8042` | `0.5078` | `-1.39 pp` | `0 / 0 / 10` | `33.4 s` (`14×`) |
 | `LightGBM` (100 trials) | `0.8030` | `0.5082` | `-1.35 pp` | `1 / 0 / 9` | `36.4 s` (`15×`) |
-| `CART` (tuned) | `0.7748` | `0.4788` | `-4.29 pp` | `0 / 0 / 10` | — |
+| `CART` (tuned) | `0.7748` | `0.4788` | `-4.29 pp` | `1 / 0 / 9` | — |
 
-**Million-row 4-core wall-clock times at 16 cuts** (pure Python + Numba `best_leaf_cuts_T`):
+**Check it.** `python tools/reproduce_benchmark.py` downloads the ten datasets from OpenML, fits the
+ITM again (fold 5 of `StratifiedKFold(10, shuffle=True, random_state=0)`) and compares its AUC with
+[`benchmark_large.csv`](benchmark_large.csv), which also has the recorded scores of the rivals at
+4, 8, 16 and 32 cuts. Version 0.4.0 gives the recorded AUC and PR-AUC on all ten at 16 cuts. The
+rivals are not fitted again. The times on this page were measured with 0.3.0; 0.4.0 fits the same
+models 2 to 3 times faster.
+
+**Million-row 4-core wall-clock times at 16 cuts, version 0.3.0:**
 
 - **`BAF_base` (1,000,000 × 31, 1.1% fraud)**: `ITM` **5.34 s** fit / **85 ms** predict
   (`CategoricalInterleavedTreeClassifier`: 6.11 s / 118 ms) vs `LGBM_full` 8.13 s / 544 ms.
