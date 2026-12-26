@@ -1,6 +1,7 @@
 """Shared preparation for the sums: validation, binning and base margin."""
 
 import numpy as np
+from numba import get_num_threads
 
 from ..bins import fit_bin_edges, transform_bins_row_major
 from ._kernels import logistic_grad_hess
@@ -50,17 +51,23 @@ def _cast_input(X, dtype):
     return out
 
 
+def threads_for(X, enough):
+    """Threads for a pass over ``X``: one unless it has ``enough`` cells to pay for more."""
+    return get_num_threads() if X.size >= enough else 1
+
+
 def binned(X, max_bins):
     """(Xb uint8, edges, nb int64) with bin 0 = NaN and nb[j] = len(edges[j]) + 2."""
     X32 = _cast_input(X, np.float32)
-    edges = fit_bin_edges(X32, max_bins)
-    Xb = transform_bins_row_major(X32, edges)
+    edges = fit_bin_edges(X32, max_bins, threads_for(X32, 2_000_000))
+    Xb = transform_bins_row_major(X32, edges, threads_for(X32, 500_000))
     nb = np.array([len(e) + 2 for e in edges], dtype=np.int64)
     return Xb, edges, nb
 
 
 def rebin(X, edges, *, dtype=np.float32):
-    return transform_bins_row_major(_cast_input(X, dtype), edges)
+    X = _cast_input(X, dtype)
+    return transform_bins_row_major(X, edges, threads_for(X, 500_000))
 
 
 def bin_threshold(edges_j, t):
@@ -70,6 +77,47 @@ def bin_threshold(edges_j, t):
     if t == 0:
         return -np.inf
     return float(edges_j[t - 1])
+
+
+class BinnedSumMixin:
+    """How a fitted sum reads its rows and cuts: the hooks shared by the editing, reading
+    and scorecard methods.
+
+    Here every cut is ``bin <= threshold``. ``CategoricalInterleavedTreeClassifier``
+    overrides these methods, because the "threshold" of its categorical cuts is an index
+    into ``cat_splits_`` (a set of categories), not a bin.
+    """
+
+    def _binned_input(self, X):
+        """Validated ``X`` as the bins (uint8) that ``trees_`` cut."""
+        Xv = predict_input(self, X, "base_margin_")
+        fill = getattr(self, "nan_fill_", None)
+        if fill is not None:
+            Xv = np.where(np.isnan(Xv), fill, Xv)
+        return rebin(Xv, self.bin_edges_, dtype=getattr(self, "input_dtype_", np.float32))
+
+    def _n_bins(self):
+        """Bins per feature, the missing bin included."""
+        return np.array([len(e) + 2 for e in self.bin_edges_], dtype=np.int64)
+
+    def _node_ids(self, tree, Xb):
+        """Leaf of ``tree`` that each binned row reaches."""
+        return tree.leaf_ids(Xb)
+
+    def _goes_left(self, f, t, Xb):
+        """Rows of ``Xb`` that the cut ``(f, t)`` sends left."""
+        return Xb[:, f] <= t
+
+    def _left_bits(self, f, t):
+        """The bins that the cut ``(f, t)`` sends left, as an integer bitmask."""
+        return (1 << (int(t) + 1)) - 1
+
+    def _is_categorical(self, f):
+        return False
+
+    def _threshold_value(self, f, t):
+        """Real threshold of the cut ``(f, t)`` (NaN when it has none)."""
+        return bin_threshold(self.bin_edges_[f], t)
 
 
 def base_margin(y, w):

@@ -1,0 +1,171 @@
+dataset,openml_id,target,ignored,cuts,model,auc,pr_auc
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,4,ITM,0.66975822,0.31134371
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,4,LightGBM (100 trials),0.67224849,0.2986399
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,4,XGBoost (100 trials),0.66949997,0.296764
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,4,RGF (tuned),0.67061893,0.31275753
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,4,CART (tuned),0.66203071,0.29949863
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,8,ITM,0.69329319,0.3324825
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,8,RGF (tuned),0.68715744,
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,16,ITM,0.69894716,0.3419609
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,16,LightGBM (100 trials),0.70709454,0.34268065
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,16,XGBoost (100 trials),0.69862067,0.33471896
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,16,RGF (tuned),0.70518174,0.3402053
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,16,CART (tuned),0.70736891,0.33973014
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,32,ITM,0.71344343,0.35193444
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,32,LightGBM (100 trials),0.71870527,0.35566271
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,32,XGBoost (100 trials),0.70994557,0.34670268
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,32,RGF (tuned),0.7170382,0.35414192
+Medical-Appointment-No-Shows,43439,No-show,AppointmentID|PatientId,32,CART (tuned),0.71906096,0.34692668
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,4,ITM,0.70053381,0.86350183
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,4,LightGBM (100 trials),0.69420926,0.86030843
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,4,XGBoost (100 trials),0.70060087,0.86355781
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,4,RGF (tuned),0.70085013,0.86353872
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,4,CART (tuned),0.67004571,0.83744908
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,8,ITM,0.71463429,0.87670679
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,8,RGF (tuned),0.71472265,
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,16,ITM,0.72284953,0.88593882
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,16,LightGBM (100 trials),0.7158611,0.88028591
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,16,XGBoost (100 trials),0.7218103,0.88398239
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,16,RGF (tuned),0.72176256,0.88404775
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,16,CART (tuned),0.71260171,0.87260204
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,32,ITM,0.73153593,0.89132
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,32,LightGBM (100 trials),0.72505857,0.88726995
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,32,XGBoost (100 trials),0.72609798,0.888266
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,32,RGF (tuned),0.72809846,0.89022691
+BNP_Paribas_Cardif_Claims_Management,46856,target,ID,32,CART (tuned),0.72313865,0.88133211
+Customer_Churn_Classification,46363,exited,,4,ITM,0.82336229,0.53014171
+Customer_Churn_Classification,46363,exited,,4,LightGBM (100 trials),0.85002589,0.61027296
+Customer_Churn_Classification,46363,exited,,4,XGBoost (100 trials),0.85002589,0.61027296
+Customer_Churn_Classification,46363,exited,,4,RGF (tuned),0.85221893,0.60315291
+Customer_Churn_Classification,46363,exited,,4,CART (tuned),0.81678663,0.48568453
+Customer_Churn_Classification,46363,exited,,8,ITM,0.8771227,0.69652615
+Customer_Churn_Classification,46363,exited,,8,RGF (tuned),0.87397055,
+Customer_Churn_Classification,46363,exited,,16,ITM,0.88564863,0.72342997
+Customer_Churn_Classification,46363,exited,,16,LightGBM (100 trials),0.87468239,0.70293197
+Customer_Churn_Classification,46363,exited,,16,XGBoost (100 trials),0.87500008,0.70241127
+Customer_Churn_Classification,46363,exited,,16,RGF (tuned),0.88628358,0.72087915
+Customer_Churn_Classification,46363,exited,,16,CART (tuned),0.86415484,0.66486656
+Customer_Churn_Classification,46363,exited,,32,ITM,0.88956833,0.73213421
+Customer_Churn_Classification,46363,exited,,32,LightGBM (100 trials),0.88391534,0.72054157
+Customer_Churn_Classification,46363,exited,,32,XGBoost (100 trials),0.87868858,0.71571707
+Customer_Churn_Classification,46363,exited,,32,RGF (tuned),0.88980117,0.73121733
+Customer_Churn_Classification,46363,exited,,32,CART (tuned),0.8795992,0.69466034
+Census-Income-KDD,42750,income_50k,,4,ITM,0.8552963,0.31911084
+Census-Income-KDD,42750,income_50k,,4,LightGBM (100 trials),0.80595204,0.23877376
+Census-Income-KDD,42750,income_50k,,4,XGBoost (100 trials),0.84678354,0.29842328
+Census-Income-KDD,42750,income_50k,,4,RGF (tuned),0.88099434,0.3946142
+Census-Income-KDD,42750,income_50k,,4,CART (tuned),0.86406139,0.3675482
+Census-Income-KDD,42750,income_50k,,8,ITM,0.89517463,0.4541324
+Census-Income-KDD,42750,income_50k,,8,RGF (tuned),0.92092253,
+Census-Income-KDD,42750,income_50k,,16,ITM,0.92737038,0.53642402
+Census-Income-KDD,42750,income_50k,,16,LightGBM (100 trials),0.91623106,0.4913747
+Census-Income-KDD,42750,income_50k,,16,XGBoost (100 trials),0.92651757,0.49850204
+Census-Income-KDD,42750,income_50k,,16,RGF (tuned),0.93375986,0.56551366
+Census-Income-KDD,42750,income_50k,,16,CART (tuned),0.88722956,0.48661221
+Census-Income-KDD,42750,income_50k,,32,ITM,0.94070189,0.60795224
+Census-Income-KDD,42750,income_50k,,32,LightGBM (100 trials),0.93794871,0.57343874
+Census-Income-KDD,42750,income_50k,,32,XGBoost (100 trials),0.93377014,0.53999057
+Census-Income-KDD,42750,income_50k,,32,RGF (tuned),0.94400061,0.61429505
+Census-Income-KDD,42750,income_50k,,32,CART (tuned),0.9100713,0.53570658
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,4,ITM,0.60339553,0.27379439
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,4,LightGBM (100 trials),0.59718133,0.27246695
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,4,XGBoost (100 trials),0.59545908,0.26152943
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,4,RGF (tuned),0.60366716,0.27620054
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,4,CART (tuned),0.5929066,0.26407465
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,8,ITM,0.61989258,0.29396916
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,8,RGF (tuned),0.61806525,
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,16,ITM,0.63819813,0.31493942
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,16,LightGBM (100 trials),0.63076532,0.30182718
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,16,XGBoost (100 trials),0.63671356,0.3112131
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,16,RGF (tuned),0.63654933,0.31066701
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,16,CART (tuned),0.61626495,0.28551682
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,32,ITM,0.6467567,0.32135036
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,32,LightGBM (100 trials),0.64540384,0.31859044
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,32,XGBoost (100 trials),0.64792582,0.32165675
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,32,RGF (tuned),0.64866675,0.3239244
+LT-Vehicle-Loan-Default-Prediction,46430,loan_default,uniqueid,32,CART (tuned),0.62252214,0.30080232
+cdc_diabetes,46841,Diabetes_binary,,4,ITM,0.79599291,0.35314265
+cdc_diabetes,46841,Diabetes_binary,,4,LightGBM (100 trials),0.79374142,0.35176238
+cdc_diabetes,46841,Diabetes_binary,,4,XGBoost (100 trials),0.79374142,0.35176238
+cdc_diabetes,46841,Diabetes_binary,,4,RGF (tuned),0.79596857,0.35315845
+cdc_diabetes,46841,Diabetes_binary,,4,CART (tuned),0.76882655,0.30678137
+cdc_diabetes,46841,Diabetes_binary,,8,ITM,0.8169726,0.40027292
+cdc_diabetes,46841,Diabetes_binary,,8,RGF (tuned),0.81756966,
+cdc_diabetes,46841,Diabetes_binary,,16,ITM,0.82653528,0.4214748
+cdc_diabetes,46841,Diabetes_binary,,16,LightGBM (100 trials),0.82511283,0.41484946
+cdc_diabetes,46841,Diabetes_binary,,16,XGBoost (100 trials),0.82511727,0.41484733
+cdc_diabetes,46841,Diabetes_binary,,16,RGF (tuned),0.82692152,0.41725735
+cdc_diabetes,46841,Diabetes_binary,,16,CART (tuned),0.79572541,0.37315528
+cdc_diabetes,46841,Diabetes_binary,,32,ITM,0.83145511,0.42902581
+cdc_diabetes,46841,Diabetes_binary,,32,LightGBM (100 trials),0.82922258,0.42506933
+cdc_diabetes,46841,Diabetes_binary,,32,XGBoost (100 trials),0.82920982,0.42513501
+cdc_diabetes,46841,Diabetes_binary,,32,RGF (tuned),0.83068792,0.42686134
+cdc_diabetes,46841,Diabetes_binary,,32,CART (tuned),0.8096127,0.39138537
+creditcard,1597,Class,Time,4,ITM,0.98292744,0.78591315
+creditcard,1597,Class,Time,4,LightGBM (100 trials),0.95707502,0.57300205
+creditcard,1597,Class,Time,4,XGBoost (100 trials),0.97384299,0.56540305
+creditcard,1597,Class,Time,4,RGF (tuned),0.93852731,0.75573315
+creditcard,1597,Class,Time,4,CART (tuned),0.87993071,0.70584258
+creditcard,1597,Class,Time,8,ITM,0.98833175,0.82167719
+creditcard,1597,Class,Time,8,RGF (tuned),0.98446801,
+creditcard,1597,Class,Time,16,ITM,0.99684464,0.88701262
+creditcard,1597,Class,Time,16,LightGBM (100 trials),0.98853188,0.8635626
+creditcard,1597,Class,Time,16,XGBoost (100 trials),0.99130632,0.85647821
+creditcard,1597,Class,Time,16,RGF (tuned),0.99434104,0.81059162
+creditcard,1597,Class,Time,16,CART (tuned),0.89990644,0.7864394
+creditcard,1597,Class,Time,32,ITM,0.99686856,0.87580153
+creditcard,1597,Class,Time,32,LightGBM (100 trials),0.9911192,0.87582921
+creditcard,1597,Class,Time,32,XGBoost (100 trials),0.99010587,0.88347636
+creditcard,1597,Class,Time,32,RGF (tuned),0.99375681,0.82895266
+creditcard,1597,Class,Time,32,CART (tuned),0.89992895,0.78477704
+hcdr_main,45567,TARGET,SK_ID_CURR,4,ITM,0.69357958,0.15692828
+hcdr_main,45567,TARGET,SK_ID_CURR,4,LightGBM (100 trials),0.70181616,0.16754203
+hcdr_main,45567,TARGET,SK_ID_CURR,4,XGBoost (100 trials),0.67262571,0.15094117
+hcdr_main,45567,TARGET,SK_ID_CURR,4,RGF (tuned),0.69675558,0.15202475
+hcdr_main,45567,TARGET,SK_ID_CURR,4,CART (tuned),0.66638127,0.15111553
+hcdr_main,45567,TARGET,SK_ID_CURR,8,ITM,0.71951799,0.19218947
+hcdr_main,45567,TARGET,SK_ID_CURR,8,RGF (tuned),0.71885174,
+hcdr_main,45567,TARGET,SK_ID_CURR,16,ITM,0.74024042,0.21305224
+hcdr_main,45567,TARGET,SK_ID_CURR,16,LightGBM (100 trials),0.73519544,0.20643223
+hcdr_main,45567,TARGET,SK_ID_CURR,16,XGBoost (100 trials),0.73433349,0.20763656
+hcdr_main,45567,TARGET,SK_ID_CURR,16,RGF (tuned),0.73606616,0.20847674
+hcdr_main,45567,TARGET,SK_ID_CURR,16,CART (tuned),0.7129992,0.1837457
+hcdr_main,45567,TARGET,SK_ID_CURR,32,ITM,0.74963311,0.22899118
+hcdr_main,45567,TARGET,SK_ID_CURR,32,LightGBM (100 trials),0.74480558,0.22235231
+hcdr_main,45567,TARGET,SK_ID_CURR,32,XGBoost (100 trials),0.74387244,0.22161062
+hcdr_main,45567,TARGET,SK_ID_CURR,32,RGF (tuned),0.74323875,0.2145707
+hcdr_main,45567,TARGET,SK_ID_CURR,32,CART (tuned),0.72225518,0.19473562
+BAF_base,46793,fraud_bool,,4,ITM,0.71711963,0.04775117
+BAF_base,46793,fraud_bool,,4,LightGBM (100 trials),0.76532648,0.04146746
+BAF_base,46793,fraud_bool,,4,XGBoost (100 trials),0.77020611,0.05231086
+BAF_base,46793,fraud_bool,,4,RGF (tuned),0.7905497,0.04742846
+BAF_base,46793,fraud_bool,,4,CART (tuned),0.71874498,0.04968042
+BAF_base,46793,fraud_bool,,8,ITM,0.81414346,0.08029146
+BAF_base,46793,fraud_bool,,8,RGF (tuned),0.82756034,
+BAF_base,46793,fraud_bool,,16,ITM,0.86405161,0.14059395
+BAF_base,46793,fraud_bool,,16,LightGBM (100 trials),0.86146384,0.13247752
+BAF_base,46793,fraud_bool,,16,XGBoost (100 trials),0.86100455,0.13242997
+BAF_base,46793,fraud_bool,,16,RGF (tuned),0.86342784,0.13918548
+BAF_base,46793,fraud_bool,,16,CART (tuned),0.7787661,0.07184683
+BAF_base,46793,fraud_bool,,32,ITM,0.8836314,0.165154
+BAF_base,46793,fraud_bool,,32,LightGBM (100 trials),0.88053201,0.16038976
+BAF_base,46793,fraud_bool,,32,XGBoost (100 trials),0.88055205,0.16460134
+BAF_base,46793,fraud_bool,,32,RGF (tuned),0.88009096,0.15789222
+BAF_base,46793,fraud_bool,,32,CART (tuned),0.78493469,0.07719304
+ACSIncome,46801,SEX,,4,ITM,0.73106665,0.65499479
+ACSIncome,46801,SEX,,4,LightGBM (100 trials),0.73048993,0.6593003
+ACSIncome,46801,SEX,,4,XGBoost (100 trials),0.72778688,0.6521911
+ACSIncome,46801,SEX,,4,RGF (tuned),0.73144034,0.65546305
+ACSIncome,46801,SEX,,4,CART (tuned),0.72889134,0.65624854
+ACSIncome,46801,SEX,,8,ITM,0.76415023,0.71982928
+ACSIncome,46801,SEX,,8,RGF (tuned),0.76794157,
+ACSIncome,46801,SEX,,16,ITM,0.78308539,0.75246105
+ACSIncome,46801,SEX,,16,LightGBM (100 trials),0.77483325,0.74558692
+ACSIncome,46801,SEX,,16,XGBoost (100 trials),0.77140591,0.73620721
+ACSIncome,46801,SEX,,16,RGF (tuned),0.79484681,0.76431316
+ACSIncome,46801,SEX,,16,CART (tuned),0.7726088,0.72333048
+ACSIncome,46801,SEX,,32,ITM,0.79883219,0.77243975
+ACSIncome,46801,SEX,,32,LightGBM (100 trials),0.79226391,0.76715648
+ACSIncome,46801,SEX,,32,XGBoost (100 trials),0.79199285,0.76568525
+ACSIncome,46801,SEX,,32,RGF (tuned),0.81241904,0.78625389
+ACSIncome,46801,SEX,,32,CART (tuned),0.7957137,0.75830322

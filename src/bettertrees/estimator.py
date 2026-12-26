@@ -20,7 +20,7 @@ from sklearn.utils.validation import check_is_fitted, check_random_state
 from ._data import NodeArrays, prepare_training_data, validate_X
 from ._typing import ArrayLike, FeatureNames, FloatArray, IndexArray, LabelArray, Seed, SelfT
 from .bins import fit_bin_edges, transform_bins_row_major
-from .builder import grow_tree_exact, grow_tree_hist
+from .builder import grow_tree
 from .kernels import apply_nodes
 from .postprocess import (
     finite_leaf_regions,
@@ -64,10 +64,12 @@ class FastDecisionTreeClassifier(ClassifierMixin, BaseEstimator):
     max_bins : int in [2, 255]
         Maximum number of finite bins per feature; NaN uses the separate bin 0.
     search_stopping : {'bound', 'off'}, default='bound'
-        'bound': stop a scan only through an admissible upper bound; 'off': scan
-        every candidate. This is not holdout-based stopping. The
-        ``exact`` engine always searches exhaustively; when ``bound`` is
-        requested, ``fit_stats_['search_stopping_effective']`` records ``'off'``.
+        'bound': with a positive ``gain_tolerance``, stop a scan through an
+        admissible upper bound; 'off': scan every candidate. With a zero
+        tolerance both give the same tree, and scoring every candidate is the
+        faster way to it. This is not holdout-based stopping. The ``exact``
+        engine always searches exhaustively; when ``bound`` is requested,
+        ``fit_stats_['search_stopping_effective']`` records ``'off'``.
     gain_tolerance : float >= 0, default=0.0
         Minimum local improvement still worth searching beyond the incumbent.
         Zero: exact bound. Positive: an approximation with a tolerance on the
@@ -77,9 +79,10 @@ class FastDecisionTreeClassifier(ClassifierMixin, BaseEstimator):
         Number of Numba threads for the parallel variant of the histogram
         engine. ``1`` keeps the serial baseline.
     reuse_parent_histograms : bool, default=False
-        Experimental variant for depth-first growth with unit weights: builds
-        the smaller child and gets the larger one by subtracting it from the
-        parent histogram.
+        No effect, kept for compatibility: the engine subtracts the smaller
+        child from the parent histogram by itself, when the weights are integers
+        and the node is large. True still requires unit weights and depth-first
+        growth.
     leaf_smoothing : float >= 0, default=0.0
         Prior mass added to the leaves when predicting probabilities; the prior
         is the weighted class distribution at the root. Zero keeps the empirical
@@ -383,23 +386,24 @@ class FastDecisionTreeClassifier(ClassifierMixin, BaseEstimator):
         if self.splitter == "hist":
             effective_max_bins = self.max_bins
             bin_start = perf_counter()
-            edges = fit_bin_edges(X, effective_max_bins, n_jobs=self.n_jobs)
+            # starting threads costs more than binning a small matrix
+            edges = fit_bin_edges(X, effective_max_bins,
+                                  n_jobs=self.n_jobs if X.size >= 300_000 else 1)
             bin_learning_seconds = perf_counter() - bin_start
             transform_start = perf_counter()
-            X_binned = transform_bins_row_major(X, edges, n_jobs=self.n_jobs)
+            X_binned = transform_bins_row_major(
+                X, edges, n_jobs=self.n_jobs if X.size >= 20_000 else 1)
             bin_transform_seconds = perf_counter() - transform_start
-            builder_start = perf_counter()
-            nodes = grow_tree_hist(X, X_binned, encoded, weights, edges,
-                                    stats=stats, objective=splitter_spec.name,
-                                    parallel=self.n_jobs > 1,
-                                    reuse_parent_histograms=self.reuse_parent_histograms,
-                                    **params)
         else:
+            X_binned = None
             bin_learning_seconds = 0.0
             bin_transform_seconds = 0.0
-            builder_start = perf_counter()
-            nodes = grow_tree_exact(X, encoded, weights, stats=stats,
-                                    objective=splitter_spec.name, **params)
+        builder_start = perf_counter()
+        nodes = grow_tree(X, encoded, weights, X_binned=X_binned, edges=edges,
+                          stats=stats, objective=splitter_spec.name,
+                          parallel=self.n_jobs > 1,
+                          reuse_parent_histograms=self.reuse_parent_histograms,
+                          **params)
         builder_seconds = perf_counter() - builder_start
         preprune_nodes = len(nodes.left)
         prune_start = perf_counter()
@@ -422,7 +426,7 @@ class FastDecisionTreeClassifier(ClassifierMixin, BaseEstimator):
         else:
             self.feature_names_in_ = np.asarray(feature_names, dtype=object)
         self.bin_edges_ = edges
-        self.nan_features_ = np.isnan(X).any(axis=0)  # as in the sums: which columns had NaN
+        self.nan_features_ = np.isnan(X.max(axis=0))  # as in the sums: which columns had NaN
         self.monotonic_cst_ = monotonic_directions
         self.monotonic_positive_class_index_ = (
             monotonic_positive_class_index if monotonic_directions is not None

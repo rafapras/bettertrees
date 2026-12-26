@@ -324,8 +324,6 @@ def as_tree_sum(model: Any, X: ArrayLike, y: ArrayLike | None = None) -> Any:
     >>> lgbm = lgb.LGBMClassifier(n_estimators=5, num_leaves=3).fit(X, y)  # doctest: +SKIP
     >>> as_tree_sum(lgbm, X).plot_profiles(X)  # doctest: +SKIP
     """
-    if type(model).__name__ == "BudgetClassifier":
-        return model.model_
     if hasattr(type(model), "_explain_trees"):
         return model
     mod, name = type(model).__module__, type(model).__name__

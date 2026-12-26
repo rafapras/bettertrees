@@ -6,8 +6,8 @@ import numpy as np
 from sklearn.base import clone
 from sklearn.utils.validation import check_is_fitted
 
-from ..sums._common import as_weights, grad_hess, log_loss_margin, predict_input, rebin
-from ..sums._kernels import best_cut_1d, hist_1d
+from ..sums._common import as_weights, grad_hess, log_loss_margin
+from ..sums.rashomon import _ITM, feature_importance_shares, regrow_without
 
 
 def _trees_of(model):
@@ -25,33 +25,11 @@ def _active_features(model):
     return out
 
 
-def feature_importance_shares(model, X):
-    """Normalized importance (p,) of a fitted sum on X: each tree's mean |contribution|
-    split equally among the distinct features cut in that tree (sums to 1 if any cut)."""
-    check_is_fitted(model)
-    p = int(model.n_features_in_)
-    trees = _trees_of(model)
-    if not trees:
-        return np.zeros(p, dtype=np.float64)
-    contribs = model.predict_contributions(X)
-    scores = np.zeros(p, dtype=np.float64)
-    for k, tree in enumerate(trees):
-        feats = {int(f) for f, lft in zip(tree.feature, tree.left) if lft != -1}
-        if not feats:
-            continue
-        share = float(np.mean(np.abs(contribs[:, k]))) / len(feats)
-        for f in feats:
-            scores[f] += share
-    total = float(scores.sum())
-    if total > 1e-12:
-        scores /= total
-    return scores
-
-
 def _mask_feature(X, j):
+    """``X`` with column ``j`` constant, so that no cut on it is possible."""
     if hasattr(X, "copy") and hasattr(X, "iloc"):
         Xm = X.copy()
-        Xm.iloc[:, j] = 0.0
+        Xm.isetitem(j, 0.0)
         return Xm
     Xm = np.array(X, copy=True)
     Xm[:, j] = 0.0
@@ -64,55 +42,40 @@ def _node_swap_without_feature(model, j, X_tr, y_tr, w_tr):
     base_est = model.model_ if hasattr(model, "model_") else model
     if not hasattr(base_est, "bin_edges_") or not hasattr(base_est, "_refit_binned"):
         return None
+    from ..sums.edit import _reachable
+
     cand = copy.deepcopy(model)
     inner = cand.model_ if hasattr(cand, "model_") else cand
-    Xv = predict_input(inner, X_tr, "trees_")
-    Xb = rebin(Xv, inner.bin_edges_)
+    Xb = inner._binned_input(X_tr)
     target = (np.asarray(y_tr) == inner.classes_[1]).astype(np.float64)
-    nb = np.array([len(e) + 2 for e in inner.bin_edges_], dtype=np.int64)
-    B = int(nb.max())
     lam = float(getattr(inner, "lam_", None) or 1.0)
     min_w = float(getattr(inner, "min_weight", 1.0))
 
     kept_trees = []
     for t_idx, tree in enumerate(inner.trees_):
-        parent = {
-            c: (k, s)
-            for k, (lc, rc) in enumerate(zip(tree.left, tree.right))
-            if lc != -1
-            for c, s in ((lc, 0), (rc, 1))
-        }
         others = inner.base_margin_ + sum(
-            (u.value[u.leaf_ids(Xb)] for m_idx, u in enumerate(inner.trees_) if m_idx != t_idx),
+            (
+                u.value[inner._node_ids(u, Xb)]
+                for m_idx, u in enumerate(inner.trees_)
+                if m_idx != t_idx
+            ),
             np.zeros(len(Xb), dtype=np.float64),
         )
         drop_whole_tree = False
         for node in range(len(tree.feature)):
             if tree.left[node] == -1 or int(tree.feature[node]) != j:
                 continue
-            rows = np.ones(len(Xb), dtype=bool)
-            cur = node
-            while cur in parent:
-                p_node, side = parent[cur]
-                go_left = Xb[:, tree.feature[p_node]] <= tree.threshold[p_node]
-                rows &= go_left if side == 0 else ~go_left
-                cur = p_node
-            if rows.sum() < 2:
-                if node == 0:
-                    drop_whole_tree = True
-                    break
-                tree.left[node] = tree.right[node] = -1
-                tree.feature[node] = tree.threshold[node] = -1
-                continue
-            g, h = grad_hess(target[rows], others[rows], w_tr[rows])
-            gains, cuts = best_cut_1d(
-                hist_1d(np.ascontiguousarray(Xb[rows]), g, h, w_tr[rows], B), nb, lam, min_w
-            )
-            gains[j] = -1.0
-            f_best = int(np.argmax(gains))
-            if gains[f_best] > 0:
-                tree.feature[node] = f_best
-                tree.threshold[node] = int(cuts[f_best])
+            rows = inner._rows_at(tree, node, Xb)
+            f_best = None
+            if rows.sum() >= 2:
+                g, h = grad_hess(target[rows], others[rows], w_tr[rows])
+                gains, cuts = inner._best_cuts(Xb[rows], g, h, w_tr[rows], lam, min_w)
+                gains[j] = -1.0
+                f_best = int(np.argmax(gains))
+                if not gains[f_best] > 0:
+                    f_best = None
+            if f_best is not None:
+                inner._set_node_cut(t_idx, node, f_best, cuts[f_best])
             elif node == 0:
                 drop_whole_tree = True
                 break
@@ -120,7 +83,6 @@ def _node_swap_without_feature(model, j, X_tr, y_tr, w_tr):
                 tree.left[node] = tree.right[node] = -1
                 tree.feature[node] = tree.threshold[node] = -1
         if not drop_whole_tree:
-            from ..sums.edit import _reachable
             clean = _reachable(tree)
             if clean.n_splits > 0:
                 kept_trees.append(clean)
@@ -130,6 +92,22 @@ def _node_swap_without_feature(model, j, X_tr, y_tr, w_tr):
     if j in _active_features(cand):
         return None
     return cand
+
+
+def _regrow_without_feature(model, j, X_tr, y_tr, w_tr):
+    """``model`` fitted again with column ``j`` out of reach."""
+    inner = model.model_ if hasattr(model, "model_") else model
+    if type(inner) not in _ITM:
+        return clone(model).fit(_mask_feature(X_tr, j), y_tr, sample_weight=w_tr)
+    # on the bins of the model: the result still reads the original columns
+    Xb, target, w = inner._binned_data(X_tr, y_tr, w_tr)
+    keep = w > 0
+    new = regrow_without(inner, {j}, Xb[keep], target[keep], w[keep])
+    if inner is model:
+        return new
+    out = copy.copy(model)
+    out.model_ = new
+    return out
 
 
 def rashomon_mcr(
@@ -179,10 +157,8 @@ def rashomon_mcr(
             loss_swap = float(log_loss_margin(target_va, swap_m.decision_function(X_va), w_va))
             cands.append((loss_swap, swap_m))
 
-        # 2. Drop-and-regrow candidate (column j masked to constant 0)
-        X_tr_masked = _mask_feature(X_train, j)
-        regrow_m = clone(model)
-        regrow_m.fit(X_tr_masked, y_train, sample_weight=w_tr)
+        # 2. Drop-and-regrow candidate (column j out of reach)
+        regrow_m = _regrow_without_feature(model, j, X_train, y_train, w_tr)
         if j not in _active_features(regrow_m):
             loss_regrow = float(log_loss_margin(target_va, regrow_m.decision_function(X_va), w_va))
             cands.append((loss_regrow, regrow_m))

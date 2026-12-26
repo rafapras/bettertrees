@@ -1,10 +1,10 @@
 # source distribution: the package plus what is needed to test and read it
 include CHANGELOG.md CITATION.cff
-recursive-include src *.pyi py.typed
-recursive-include tests *.py
+recursive-include src py.typed
+recursive-include tests *.py *.md
 recursive-include examples *.py *.ipynb
 recursive-include tools *.py *.npz
-include docs/*.md
+include docs/*.md docs/*.csv
 recursive-include docs/images *.png
 # reference material kept on disk, never shipped
 prune docs/paper

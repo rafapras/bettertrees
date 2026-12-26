@@ -19,6 +19,7 @@ Chen, Guestrin. "XGBoost." KDD 2016: second-order gain and leaf values.
 
 from __future__ import annotations
 
+import warnings
 from typing import Literal
 
 import numpy as np
@@ -243,13 +244,15 @@ class AdditiveTreeBooster(TreeEditMixin, InterpretableSumMixin, ClassifierMixin,
         return m
 
     def scorecard(self, feature_names: FeatureNames | None = None) -> list[tuple[int, str, float]]:
-        """Readable terms: a list of (rule, logit value) per leaf of each term, as fitted.
+        """Deprecated, use ``rules()``: (rule, logit value) per leaf of each term, as fitted.
 
         Reads ``terms_``, so it ignores later edits; ``rules()`` always reflects them.
 
         Identical leaves on a side without a cut appear once. ``x <= v``
         includes NaN (NaN always goes left).
         """
+        warnings.warn("scorecard() will be removed in 0.5; use rules(), which also follows "
+                      "edits.", FutureWarning, stacklevel=2)
         check_is_fitted(self, "terms_")
         name = (lambda j: feature_names[j]) if feature_names is not None else (lambda j: f"x{j}")
         e = self.bin_edges_

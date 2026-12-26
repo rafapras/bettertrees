@@ -1,8 +1,9 @@
-"""Execute a schema-1 bettertrees JSON model using only the Python standard library.
+"""Execute a bettertrees JSON model (schema 1 or 2) using only the Python standard library.
 
     python tools/predict_export.py model.json rows.json
 
-Rows are numeric lists in training column order; null represents a missing value.
+Rows are lists in training column order; null represents a missing value. Categorical and
+text columns (schema 2) take the raw values; the others are numeric.
 """
 
 import argparse
@@ -14,17 +15,29 @@ from bisect import bisect_left
 
 def decision_function(model, rows):
     """Return raw logit scores, independently of bettertrees and NumPy."""
-    if model.get("schema_version") != 1 or model.get("link") != "logit":
-        raise ValueError("Expected a schema-1 bettertrees logit model.")
+    if model.get("schema_version") not in (1, 2) or model.get("link") != "logit":
+        raise ValueError("Expected a bettertrees logit model of schema 1 or 2.")
     dtype = model["input_dtype"]
     if dtype not in ("float32", "float64"):
         raise ValueError("input_dtype must be float32 or float64.")
+    kinds = model.get("feature_kinds") or ["numeric"] * model["n_features"]
+    known = [None if c is None else set(c) for c in
+             model.get("categories") or [None] * model["n_features"]]
     scores = []
     for row in rows:
         if len(row) != model["n_features"]:
             raise ValueError("Row width differs from the training data.")
         bins = []
         for j, value in enumerate(row):
+            if kinds[j] != "numeric":
+                missing = value is None or (isinstance(value, float) and math.isnan(value))
+                if kinds[j] == "text":  # "value <= edge", comparing text
+                    edges = model["bin_edges"][j]
+                    bins.append(0 if missing else bisect_left(edges, str(value)) + 1)
+                else:
+                    bins.append("missing" if missing else "category" if value in known[j]
+                                else "other")
+                continue
             value = math.nan if value is None else float(value)
             fill = model.get("nan_fill")
             if math.isnan(value) and fill is not None:
@@ -46,7 +59,13 @@ def decision_function(model, rows):
                     margin += tree["value"][node]
                     break
                 feature, threshold = tree["feature"][node], tree["threshold_bin"][node]
-                node = left if bins[feature] <= threshold else tree["children_right"][node]
+                if kinds[feature] == "categorical":
+                    rule, kind = tree["left_categories"][node], bins[feature]
+                    goes_left = (row[feature] in rule["categories"] if kind == "category"
+                                 else rule[kind])
+                else:
+                    goes_left = bins[feature] <= threshold
+                node = left if goes_left else tree["children_right"][node]
             else:
                 raise ValueError("Tree has no reachable leaf.")
         scores.append(margin)

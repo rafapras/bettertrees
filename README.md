@@ -18,6 +18,16 @@ model, the Interleaved Tree Model (ITM), is a logit sum of a few small trees tha
 of cuts. You set the budget; a fixed rule sets everything else, so there is nothing to
 tune per dataset.
 
+- **Small and strong for its size.** With 16 cuts it has a higher AUC than CART of the same size
+  on 52 of 56 datasets, and than a tuned LightGBM of the same size on 51 of 56.
+- **Readable and editable.** The whole model is a short printout, a scorecard or one SQL query,
+  and any cut can be changed by hand and refitted.
+- **A choice, not an oracle.** `rashomon_set` finds other small models that predict as well, and
+  shows which features and which clients depend on the choice.
+
+It is not a replacement for a large model when size does not matter:
+[Results](#results) gives the AUC that a budget costs.
+
 ## Install
 
 ```bash
@@ -25,8 +35,8 @@ pip install bettertrees                 # numpy, numba, scikit-learn
 pip install "bettertrees[all]"          # + LightGBM screening, matplotlib plots, SHAP, pandas
 ```
 
-From source: `pip install "git+https://github.com/rafapras/bettertrees"`. Python 3.10 or newer (tested on 3.10 and 3.14).
-The Numba kernels compile on first use (about 5 to 10 seconds, once per environment) and are
+From source: `pip install "git+https://github.com/rafapras/bettertrees"`. Python 3.10 or newer (tested on 3.10 to 3.14).
+The Numba kernels compile on first use (about 10 to 25 seconds, once per environment) and are
 cached afterwards. The public API has [type hints](https://github.com/rafapras/bettertrees/blob/main/docs/typing.md)
 (`py.typed`); pandas inputs stay at the array-like level.
 
@@ -56,6 +66,8 @@ print(f"{model.n_splits_} cuts in {len(model.trees_)} trees, test AUC {auc:.3f}"
 `BudgetClassifier(max_splits=b)` is the ITM with the rule of the benchmark: `lam = 2b`; up to 8
 cuts a full Newton step capped at 4 logits, above 8 cuts a step of 0.3. The rule was evaluated
 from 4 to 64 cuts. `InterleavedTreeClassifier` is the same model with every setting exposed.
+Text and `category` columns are found automatically here; there, pass
+`categorical_features="auto"`.
 
 ## Reading the model
 
@@ -111,20 +123,20 @@ print(model.to_sql(table="patients"))     # the model as one query, no Python ne
 WITH contributions AS (
   SELECT *,
     CASE  -- tree 1
-      WHEN "worst perimeter" <= 108.5 THEN 1.77835
+      WHEN ("worst perimeter" <= 108.5 OR "worst perimeter" IS NULL) THEN 1.77835
       ELSE -2.31902
-    END AS "t1_worst perimeter",
+    END AS t1_worst_perimeter,
     ...
     CASE  -- tree 6
-      WHEN "worst radius" <= 15.870001 THEN 0.704956
-      WHEN "worst radius" > 15.870001 AND "worst texture" <= 19.779999 THEN -0.293802
+      WHEN ("worst radius" <= 15.870001 OR "worst radius" IS NULL) THEN 0.704956
+      WHEN "worst radius" > 15.870001 AND ("worst texture" <= 19.779999 OR "worst texture" IS NULL) THEN -0.293802
       ELSE -0.983108
-    END AS "t6_worst radius_worst texture",
+    END AS t6_worst_radius_worst_texture,
     ...
   FROM patients
 ), scored AS (
   SELECT *, 0.524249  -- base
-    + "t1_worst perimeter"
+    + t1_worst_perimeter
     ...
     AS score
   FROM contributions
@@ -167,6 +179,31 @@ s.plot_growth()                         # the order of the cuts: in sequence or 
 allow, which may be more extreme than any client in the data. See the
 [scorecard views notebook](https://github.com/rafapras/bettertrees/blob/main/examples/04_scorecard_views.ipynb).
 
+## Choosing among near-equivalent models
+
+Once the model is small, there is rarely one best model.
+`rashomon_set` collects others, of at most the same size, that are within `epsilon` of yours on
+held-out data, and shows what depends on the choice:
+
+```python
+from bettertrees import rashomon_set
+
+found = rashomon_set(model, X, y, X_val, y_val, epsilon=0.01)   # at most 1% worse in log-loss
+found.summary()                          # one row per model: scores, size, cuts that changed
+found.removals()                         # the price of growing it again without each feature
+found.importance(X_val)                  # range of each feature's importance over the models
+found.decisions(X_test, capacity=0.2)    # who is in the top 20% always, never, or it depends
+found.evaluate(X_test, y_test)           # how many are still within epsilon on new data
+
+rashomon_set(model, X, y, X_val, y_val, exclude=["age"], monotone={"income": -1})
+found[0].explain()                       # each one is a full model: read, edit, export
+```
+
+It is a sample of the Rashomon set found by a local search, not an enumeration: a feature that no
+model found can do without may still be replaceable. Many models are tried on the validation
+data, so judge the one you choose on a third sample. See the
+[near-equivalent models notebook](https://github.com/rafapras/bettertrees/blob/main/examples/06_near_equivalent_models.ipynb).
+
 ## Results
 
 From the benchmark of the paper (in preparation): 56 binary classification datasets from
@@ -181,20 +218,33 @@ on which the ITM has the higher AUC. Positive = ITM better.
 
 | rival (same budget unless noted) | 4 cuts | 16 cuts | 32 cuts | 64 cuts |
 |---|---|---|---|---|
-| CART (scikit-learn, tuned) | +1.89 (50/56) | +2.37 (52/56) | +2.30 (53/56) | +1.80 (25/28) |
-| LightGBM, tuned with 16 trials | +0.51 (44/56) | +0.57 (51/56) | +0.32 (20/28) | +0.02 (16/28) |
+| CART (scikit-learn, tuned) | +1.89 (50/56) | +2.37 (52/56) | +2.30 (53/56) | +1.65 (24/27) |
+| LightGBM, tuned with 16 trials | +0.51 (44/56) | +0.57 (51/56) | +0.32 (20/28) | +0.09 (16/27) |
 | LightGBM, tuned with 100 trials | +0.64 (38/49) | +0.45 (43/49) | +0.59 (26/28) | — |
 | RGF, tuned | −0.18 (28/56) | −0.03 (23/56) | +0.15 (31/56) | — |
-| WoE scorecard (no size limit) | −3.95 (4/56) | +0.41 (37/56) | +1.43 (50/56) | +1.98 (24/28) |
+| WoE scorecard (no size limit) | −3.95 (4/56) | +0.41 (37/56) | +1.43 (50/56) | +2.12 (24/27) |
 
-Cells with 28 datasets cover only 10–100 thousand rows (64 cuts, and LightGBM with 16 trials at
-32 cuts) or only above 100 thousand rows (LightGBM with 100 trials at 32 cuts); LightGBM with 100
+Cells with 27 or 28 datasets cover only 10–100 thousand rows (64 cuts, where one dataset has too
+few events, and LightGBM with 16 trials at 32 cuts) or only above 100 thousand rows (LightGBM with 100 trials at 32 cuts); LightGBM with 100
 trials was not run on the 7 datasets of 50–100 thousand rows. "—": not run.
 
 In short: the ITM beats CART of the same size by about 2 AUC points at every budget, beats
 LightGBM of the same size from 4 to 32 cuts and ties it at 64, and ties a tuned RGF, its closest
-ancestor (with its library defaults, RGF is 2.5 to 3.6 points behind). Dataset by dataset at 16
-cuts:
+ancestor (with its library defaults, RGF is 2.5 to 3.6 points behind).
+
+**What the budget costs.** Against LightGBM without a size limit (31 leaves, early stopping, not
+tuned; thousands of cuts), on the 38 datasets of
+[`docs/BENCHMARKS.md`](https://github.com/rafapras/bettertrees/blob/main/docs/BENCHMARKS.md):
+
+| AUC points below the large LightGBM, median (mean) | 4 cuts | 8 cuts | 16 cuts | 32 cuts |
+|---|---|---|---|---|
+| 10–100 thousand rows (28 datasets) | 4.5 (6.3) | 2.3 (3.9) | 1.1 (2.5) | 0.7 (1.7) |
+| above 100 thousand rows (10 datasets) | 5.8 (6.0) | 2.6 (2.7) | 1.3 (0.9) | 0.5 (−0.1) |
+
+With 32 cuts the ITM is less than one point behind on 22 of the 38. Up to 100
+thousand rows the mean is worse than the median: some problems do not fit in a few cuts.
+
+Dataset by dataset at 16 cuts, against rivals of the same size:
 
 ![ITM minus CART and minus LightGBM tuned with 100 trials, per dataset, at 16 cuts](https://raw.githubusercontent.com/rafapras/bettertrees/main/docs/images/scoreboard.png)
 
@@ -204,14 +254,19 @@ at 16:
 
 ![ITM minus a WoE scorecard by model size](https://raw.githubusercontent.com/rafapras/bettertrees/main/docs/images/scorecard.png)
 
-**Cost.** The ITM is cheaper to obtain because it is not tuned. At 16 cuts on 10–50 thousand
-rows it takes a median of 0.11 seconds against 5.26 seconds for LightGBM tuned with 100 trials
-(median per-dataset ratio 47); above 100 thousand rows the fused column-major Numba kernel fits
-1.00M × 31 rows (`BAF_base`) in **5.3 s** (85 ms predict) and 1.66M × 11 rows (`ACSIncome`) in
-**4.4 s** (70 ms predict, 32× faster inference than LightGBM) on 4 cores, while beating 100-trial
-LightGBM (+1.35 pp PR-AUC, 9/10 datasets) and XGBoost (+1.39 pp PR-AUC, 10/10). See
-[`docs/BENCHMARKS.md`](https://github.com/rafapras/bettertrees/blob/main/docs/BENCHMARKS.md)
-for the stacked 38-dataset ROC-AUC, PR-AUC and cost-complexity report.
+**Above 100 thousand rows,** with 16 cuts, the ITM has a higher AUC and a higher PR-AUC than
+LightGBM tuned with 100 trials on 9 of 10 datasets and than XGBoost tuned with 100 trials on 10 of
+10 (mean PR-AUC +1.35 and +1.39 points). Anyone can check the ITM's side: this downloads the
+public data, fits again and compares with the recorded AUC.
+
+```bash
+python tools/reproduce_benchmark.py cdc_diabetes    # from a clone; without a name, all ten
+```
+
+**Cost.** The ITM is cheaper to obtain because it is not tuned: at 16 cuts on 10–50 thousand rows,
+a median of about 0.1 seconds against about 5 seconds for LightGBM with 100 trials. Version 0.4
+fits the same models 2 to 3 times faster than 0.3: one million rows by 31 columns with 16 cuts
+went from 5.8 to 1.7 seconds on an 8-core laptop.
 
 ## How it works
 
@@ -233,9 +288,9 @@ missing values get a bin of their own and always go left.
   `OneVsRestClassifier`). The single trees are multiclass.
 - **Evaluated from 4 to 64 cuts.** Above 64 the rule is applied without validation; at 64 the ITM
   only ties LightGBM.
-- **Not faster per fit.** One ITM fit is slower than one LightGBM fit of the same size (16 cuts,
-  50 features, one thread: 0.15, 1.38 and 15 seconds at 10 thousand, 100 thousand and one
-  million rows, against 0.05, 0.60 and 2.62 for LightGBM). The time saved comes from not tuning.
+- **Not faster per fit on large data.** With 16 cuts, 50 features and one thread, one ITM fit takes
+  about as long as one LightGBM fit of the same size up to 100 thousand rows, and 1.5 times as long
+  at one million (7.9 against 5.3 seconds). The time saved comes from not tuning.
 - **Small budgets and many weak effects.** With 4 and 8 cuts a WoE scorecard of about 150 steps
   has the higher AUC; where many variables each carry a weak monotone effect, many cheap bins beat
   a few cuts.
@@ -245,9 +300,9 @@ missing values get a bin of their own and always go left.
 - **The rule** was chosen among about fifty variants on development partitions of the same pool
   of datasets, and the step cap at 4 and 8 cuts was added after the first evaluation results. It
   has not been validated on datasets outside the project.
-- **High-cardinality categoricals.** `InterleavedTreeClassifier` expects ordered numeric inputs;
-  pass a DataFrame with categorical/string columns to `BudgetClassifier` (or use
-  `CategoricalInterleavedTreeClassifier` directly) for Fisher-optimal MDL categorical subset
+- **High-cardinality categoricals.** `InterleavedTreeClassifier` treats every column as a number
+  unless told otherwise; pass a DataFrame with categorical/string columns to `BudgetClassifier`
+  (or set `categorical_features="auto"`) for Fisher-optimal MDL categorical subset
   splits, separate missing vs unseen codes, optional `max_subset_size`, and an automatic
   guardrail (`min_cat_coverage`) that keeps near-unique strings/timestamps ordered instead of
   collapsing them into `other`.
@@ -258,7 +313,7 @@ missing values get a bin of their own and always go left.
 |---|---|
 | `BudgetClassifier` | the ITM with the fixed rule per budget (auto-detects categorical DataFrames); start here |
 | `InterleavedTreeClassifier` | the ITM with every setting exposed; `FIGSClassifier` is an alias |
-| `CategoricalInterleavedTreeClassifier` | the ITM with native Fisher+MDL categorical subset splits; `CategoricalFIGSClassifier` is an alias |
+| `CategoricalInterleavedTreeClassifier` | the ITM with `categorical_features="auto"` as the default |
 | `SumOfOptimalTrees` | a logit sum of a few optimal (exhaustive search) trees of depth 1–3, with backfitting |
 | `CompactTreeBooster` | shrunken boosting of optimal trees, identical trees merged, budget in distinct cuts |
 | `AdditiveTreeBooster` | a long sum of optimal depth-1/2 trees with early stopping (no budget) |
@@ -291,6 +346,9 @@ model.refit_leaves(X, y, monotone={"income": -1})               # refit, with mo
 model.cut_alternatives(X_val, y_val, tree, node, epsilon=0.01)  # near-equivalent cuts
 ```
 
+In a categorical cut the threshold is the set of categories that go left:
+`model.set_cut(tree, node, "city", {"Rio", "Recife"})`.
+
 **Experimental and lab.**
 
 - `bettertrees.experimental` (no API stability guarantee): `ObliqueFIGSClassifier` (oblique
@@ -306,12 +364,13 @@ model.cut_alternatives(X_val, y_val, tree, node, epsilon=0.01)  # near-equivalen
   tree of optimal depth-2 blocks. **It is not part of the public API and carries no stability
   guarantee**; it is kept so that the results can be reproduced.
 
-**Examples.** Five notebooks in [`examples/`](https://github.com/rafapras/bettertrees/tree/main/examples), run by CI on simulated credit data
+**Examples.** Six notebooks in [`examples/`](https://github.com/rafapras/bettertrees/tree/main/examples), run by CI on simulated credit data
 with known effects: [`01_quickstart`](https://github.com/rafapras/bettertrees/blob/main/examples/01_quickstart.ipynb),
 [`02_interpretation`](https://github.com/rafapras/bettertrees/blob/main/examples/02_interpretation.ipynb),
 [`03_editing`](https://github.com/rafapras/bettertrees/blob/main/examples/03_editing.ipynb),
-[`04_scorecard_views`](https://github.com/rafapras/bettertrees/blob/main/examples/04_scorecard_views.ipynb) and
-[`05_categorical_and_sql`](https://github.com/rafapras/bettertrees/blob/main/examples/05_categorical_and_sql.ipynb).
+[`04_scorecard_views`](https://github.com/rafapras/bettertrees/blob/main/examples/04_scorecard_views.ipynb),
+[`05_categorical_and_sql`](https://github.com/rafapras/bettertrees/blob/main/examples/05_categorical_and_sql.ipynb) and
+[`06_near_equivalent_models`](https://github.com/rafapras/bettertrees/blob/main/examples/06_near_equivalent_models.ipynb).
 
 ## Credits
 
@@ -338,7 +397,7 @@ A paper on the ITM and the benchmark is in preparation. Until it is out, please 
   title   = {bettertrees: Interleaved Tree Models for binary classification under a budget of cuts},
   author  = {rafapras},
   year    = {2026},
-  version = {0.3.0},
+  version = {0.4.0},
   url     = {https://github.com/rafapras/bettertrees}
 }
 ```

@@ -57,7 +57,7 @@ Changelog = "https://github.com/rafapras/bettertrees/blob/main/CHANGELOG.md"
 where = ["src"]
 
 [tool.setuptools.package-data]
-bettertrees = ["py.typed", "sums/*.pyi"]
+bettertrees = ["py.typed"]
 
 [tool.setuptools.dynamic]
 version = { attr = "bettertrees.__version__" }
@@ -72,11 +72,6 @@ mypy_path = "src"
 follow_imports = "silent"
 ignore_missing_imports = true
 strict = true
-
-# scikit-learn ships no annotations, so its base classes are Any for mypy
-[[tool.mypy.overrides]]
-module = "bettertrees.sums.budget"
-disallow_subclassing_any = false
 
 [tool.ruff]
 line-length = 100
@@ -93,7 +88,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/_core.py" = ["F401", "E402"]  # test facade: re-exports internals
 "src/bettertrees/lab/itm.py" = ["E501", "RUF059"]  # research code: long formulas
 "tests/*" = ["E501", "E741", "B018", "RUF007", "RUF015", "RUF059"]  # test style: short names, attribute-access asserts
 
