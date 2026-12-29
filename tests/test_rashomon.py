@@ -60,6 +60,10 @@ def test_restrictions_hold_in_every_member(case):
     ordered = rashomon_set(model, *args, epsilon=0.1, monotone={"age": 1, "twin": 1}, n_moves=40)
     assert len(ordered) and not any(
         m.monotone_violations(f) for m in ordered for f in ("age", "twin"))
+    # opposing monotonicity must not crash removals and every accepted member stays monotone
+    flipped = rashomon_set(model, *args, epsilon=0.5, monotone={"age": -1, "twin": -1}, n_moves=20)
+    assert not any(m.monotone_violations(f, increasing=False)
+                   for m in flipped for f in ("age", "twin"))
 
 
 def test_members_are_not_larger_than_an_edited_model(case):

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.1 (2026-12-28)
+
+Bug fixes for monotonic projection, `refit_leaves`, `cut_alternatives` and `rashomon_set`; no
+change to the ITM's fitted models.
+
+- Fixed monotonic projection in sums (`enforce_monotone` and `refit_leaves(..., monotone=...)`):
+  the pairwise pooling used to double-count weights across chains of three or more leaves, giving
+  a distorted step instead of the weighted L2 isotonic projection. Replaced with weighted Dykstra
+  projection, which preserves the weighted mean exactly on 1D chains and multi-feature trees.
+- Fixed monotonic projection in `FastDecisionTreeClassifier(monotonic_cst=...)`: replaced the
+  upward-only topological pass (`max`) with mass-weighted L2 isotonic projection so monotone leaf
+  probabilities stay calibrated instead of being biased upward.
+- Fixed `rashomon_set` with `monotone`: check monotonicity on the refitted original and on every
+  move before accepting it into the set, and handle empty `records` in `removals` without raising
+  `ValueError`. Also guard `_delta` against a zero reference log-loss, prevent empty categorical
+  moves, and raise a clear `ImportError` when `pandas` is missing.
+- `refit_leaves` (and `rashomon_set` moves) now respect `max_delta_step` on models that set it
+  (such as `BudgetClassifier(max_splits <= 8)` on rare-class data).
+- `cut_alternatives` now accepts held-out `X_val, y_val` (and `sample_weight_val`) to score
+  alternatives out of sample after refitting on `(X, y)`, and respects the model's `min_weight`
+  by default instead of `0.0`.
+- `FastDecisionTreeClassifier(reuse_parent_histograms=True)` now emits a `FutureWarning` (it is a
+  no-op since 0.4.0).
+- Documentation: clarified in `docs/BENCHMARKS.md` that `tools/reproduce_benchmark.py` encodes
+  text columns as alphabetic codes and does not include `LGBM_full`; aligned the author name in
+  the `README.md` citation block.
+
 ## 0.4.0 (2026-12-26)
 
 The ITM predicts exactly as in 0.3.0 and fits 2 to 3 times faster; `rashomon_set` is new; exports of

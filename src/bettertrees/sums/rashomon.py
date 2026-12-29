@@ -186,7 +186,17 @@ def _delta(scores, reference, metric):
     """How much worse than the reference: relative for the log-loss, points of AUC for it."""
     if metric == "auc":
         return reference["auc"] - scores["auc"]
+    if reference["log_loss"] <= 0.0:
+        return 0.0 if scores["log_loss"] <= 0.0 else np.inf
     return scores["log_loss"] / reference["log_loss"] - 1
+
+
+def _pandas():
+    try:
+        import pandas as pd
+    except ImportError as exc:  # pragma: no cover - depends on the environment
+        raise ImportError("RashomonSet tables require pandas: pip install pandas") from exc
+    return pd
 
 
 def _move(model, search, banned, max_shift, n_alternatives, rng):
@@ -206,7 +216,7 @@ def _move(model, search, banned, max_shift, n_alternatives, rng):
                 return None
             new_f, new = f, tuple(sorted(set(spec) ^ {int(rng.integers(2, n_bins))}))
             cap, size = model.max_subset_size, sum(c >= 2 for c in new)
-            if cap is not None and min(size, n_bins - 2 - size) > cap:
+            if not new or (cap is not None and min(size, n_bins - 2 - size) > cap):
                 return None
         else:
             step = int(rng.integers(1, max_shift + 1)) * (1 if rng.random() < 0.5 else -1)
@@ -340,7 +350,8 @@ CategoricalInterleavedTreeClassifier
         start, origin = inner, "original"
         if not search.is_monotone(inner):
             start, origin = search.refit(_copy_model(inner)), "original, monotone"
-        consider(search.judge(start, origin))
+        if search.is_monotone(start):
+            consider(search.judge(start, origin))
     out_sets = [banned] if _features(inner) & banned else []
     out_sets += [banned | {f} for f in sorted(_features(inner) - banned)]
     for out in out_sets:
@@ -349,9 +360,13 @@ CategoricalInterleavedTreeClassifier
         # the leaves as grown (shrunken, like the reference) or refitted, like every move
         records = [search.judge(m, "without " + ", ".join(label))
                    for m in (grown, search.refit(_copy_model(grown))) if search.is_monotone(m)]
-        record = min(records, key=lambda r: r["delta"])
-        removals.append(dict(without=label, log_loss=record["log_loss"], auc=record["auc"],
-                             delta=record["delta"], within=consider(record)))
+        if records:
+            record = min(records, key=lambda r: r["delta"])
+            removals.append(dict(without=label, log_loss=record["log_loss"], auc=record["auc"],
+                                 delta=record["delta"], within=consider(record)))
+        else:
+            removals.append(dict(without=label, log_loss=np.nan, auc=np.nan,
+                                 delta=np.inf, within=False))
     rng = np.random.default_rng(random_state)
     for _ in range(int(n_moves)):
         pool = members or nearest
@@ -361,7 +376,10 @@ CategoricalInterleavedTreeClassifier
         candidate = _move(parent, search, banned, int(max_shift), int(n_alternatives), rng)
         if candidate is None or _structure(candidate) in seen:
             continue
-        consider(search.judge(search.refit(candidate), "move"))
+        refitted = search.refit(candidate)
+        if search.monotone and not search.is_monotone(refitted):
+            continue
+        consider(search.judge(refitted, "move"))
     members.sort(key=lambda r: r["delta"])
     return RashomonSet(members, inner, search.reference, removals, float(epsilon), metric)
 
@@ -409,7 +427,7 @@ class RashomonSet:
         """One row per model: where it came from, its validation scores, ``delta`` (how much
         worse than the reference; negative = better), its size, and how many of its cuts are
         not in the reference."""
-        import pandas as pd
+        pd = _pandas()
         base = _cuts(self.reference_)
         rows = [dict(origin=r["origin"], delta=r["delta"], log_loss=r["log_loss"], auc=r["auc"],
                      cuts=r["model"].n_splits_, trees=len(r["model"].trees_),
@@ -424,7 +442,7 @@ class RashomonSet:
         ``exclude``, on top of those), with the leaves as grown or refitted, whichever is
         better on the validation data. ``within=False`` is evidence, not proof, that the
         feature is needed: other models without it were not searched exhaustively."""
-        import pandas as pd
+        pd = _pandas()
         return pd.DataFrame(self._removals,
                             columns=["without", "log_loss", "auc", "delta", "within"])
 
@@ -444,7 +462,7 @@ class RashomonSet:
                  sample_weight: ArrayLike | None = None) -> Any:
         """The scores of every model on new data, against the reference on the same data.
         ``within`` tells which ones are still inside ``epsilon`` there."""
-        import pandas as pd
+        pd = _pandas()
         Xb, target, w = self.reference_._binned_data(X, y, sample_weight)
         w = _unit(as_weights(w, len(Xb)))
         ref = _scores(target, _margin(self.reference_, Xb), w)
@@ -464,7 +482,7 @@ class RashomonSet:
         The importance in one model is the mean |contribution| of the trees that use the
         feature (shared equally when a tree uses several), normalized to sum 1. ``used`` is
         the share of the models that cut the feature. Features no model uses are left out."""
-        import pandas as pd
+        pd = _pandas()
         self._nonempty()
         shares = np.array([feature_importance_shares(m, X) for m in self])
         used = np.array([[f in _features(m) for f in range(shares.shape[1])] for m in self])
@@ -500,7 +518,7 @@ class RashomonSet:
         One dissenting model is enough for ``"depends"``, so that group grows with the number
         of models; ``selected`` tells how divided they are.
         """
-        import pandas as pd
+        pd = _pandas()
         from scipy.stats import rankdata
         if (capacity is None) == (threshold is None):
             raise ValueError("give either capacity or threshold.")

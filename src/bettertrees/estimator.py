@@ -209,6 +209,13 @@ class FastDecisionTreeClassifier(ClassifierMixin, BaseEstimator):
             raise ValueError("n_jobs must be an integer >= 1.")
         if not isinstance(self.reuse_parent_histograms, (bool, np.bool_)):
             raise ValueError("reuse_parent_histograms must be a boolean.")
+        if self.reuse_parent_histograms:
+            import warnings
+            warnings.warn(
+                "reuse_parent_histograms has no effect and will be removed in a future release.",
+                FutureWarning,
+                stacklevel=3,
+            )
         if self.reuse_parent_histograms and self.splitter != "hist":
             raise ValueError("Parent-child histogram reuse requires splitter='hist'.")
         if self.reuse_parent_histograms and self.max_leaf_nodes is not None:

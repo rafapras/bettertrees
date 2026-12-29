@@ -114,29 +114,43 @@ def _monotone_pairs(tree, feature, left_bits=_interval_bits):
     return pairs
 
 
-def _project_monotone(tree, constraints, weights=None, max_passes=500,
+def _project_monotone(tree, constraints, weights=None, max_passes=2000,
                       left_bits=_interval_bits):
-    """Pool violating leaf pairs (weighted mean) until ``tree`` is monotone in every
-    constrained feature. ``constraints``: {feature: +1 increasing / -1 decreasing}."""
+    """Weighted L2 isotonic projection onto the monotone cone (Dykstra's algorithm).
+
+    Minimizes ``sum_i w_i (x_i - v_i)^2`` subject to ``sign * (x_a - x_b) <= 0`` for every
+    constrained leaf pair ``(a, b)``, preserving the weighted mean exactly."""
     wts = np.ones(len(tree.feature)) if weights is None else np.maximum(weights, 1e-12)
-    wts = np.asarray(wts, dtype=np.float64).copy()
-    pairs = [(a, b, sign) for f, sign in constraints.items()
+    wts = np.asarray(wts, dtype=np.float64)
+    # Orient every constraint as x[u] <= x[w]
+    edges = [(a, b) if sign > 0 else (b, a)
+             for f, sign in constraints.items()
              for a, b in _monotone_pairs(tree, f, left_bits)]
-    if not pairs:
+    if not edges:
         return tree
-    v = np.asarray(tree.value, dtype=np.float64).copy()
+    x = np.asarray(tree.value, dtype=np.float64).copy()
+    q = np.zeros(len(edges), dtype=np.float64)
     for _ in range(max_passes):
-        worst, pick = 1e-12, None
-        for a, b, sign in pairs:
-            gap = sign * (v[a] - v[b])
-            if gap > worst:
-                worst, pick = gap, (a, b)
-        if pick is None:
+        max_change = 0.0
+        for e, (u, w) in enumerate(edges):
+            old_u, old_w = x[u], x[w]
+            xu = old_u + q[e] / wts[u]
+            xw = old_w - q[e] / wts[w]
+            if xu > xw:
+                qn = (wts[u] * wts[w] / (wts[u] + wts[w])) * (xu - xw)
+                x[u] = xu - qn / wts[u]
+                x[w] = xw + qn / wts[w]
+                q[e] = qn
+            else:
+                x[u] = xu
+                x[w] = xw
+                q[e] = 0.0
+            change = max(abs(x[u] - old_u), abs(x[w] - old_w))
+            if change > max_change:
+                max_change = change
+        if max_change <= 1e-12 and all(x[u] - x[w] <= 1e-12 for u, w in edges):
             break
-        a, b = pick
-        v[a] = v[b] = (wts[a] * v[a] + wts[b] * v[b]) / (wts[a] + wts[b])
-        wts[a] = wts[b] = wts[a] + wts[b]
-    tree.value = v
+    tree.value = x
     return tree
 
 
@@ -242,6 +256,8 @@ class TreeEditMixin(BinnedSumMixin):
         ``ids``: the node of each row in each tree, when the caller knows it."""
         lam_old, lr_old = getattr(self, "lam_", None), getattr(self, "learning_rate_", None)
         self.lam_, self.learning_rate_ = float(lam), 1.0
+        cap = getattr(self, "max_delta_step", None)
+        cap_val = np.inf if cap is None else float(cap)
         active = range(len(self.trees_)) if trees is None else sorted(set(trees))
         if ids is None:
             ids = [self._node_ids(t, Xb) for t in self.trees_]
@@ -249,15 +265,17 @@ class TreeEditMixin(BinnedSumMixin):
         for t, i in zip(self.trees_, ids):
             margin = margin + t.value[i]
         if not monotone and self.trees_:
-            margin = self._sweep(target, w, margin, ids, active, sweeps, refit_base)
+            margin = self._sweep(target, w, margin, ids, active, sweeps, refit_base, cap_val)
             sweeps = 0
         for _ in range(int(sweeps)):
             for k in active:
                 tree = self.trees_[k]
                 g, h = grad_hess(target, margin, w)
                 old = tree.value[ids[k]]
-                tree.value = tree.value + newton_leaf_values(ids[k], g, h, len(tree.feature),
-                                                             self.lam_)
+                step = newton_leaf_values(ids[k], g, h, len(tree.feature), self.lam_)
+                if np.isfinite(cap_val):
+                    step = np.clip(step, -cap_val, cap_val)
+                tree.value = tree.value + step
                 if monotone:
                     mass = np.bincount(ids[k], weights=h, minlength=len(tree.feature))
                     _project_monotone(tree, monotone, mass, left_bits=self._left_bits)
@@ -270,7 +288,7 @@ class TreeEditMixin(BinnedSumMixin):
         self.lam_, self.learning_rate_ = lam_old, lr_old
         return margin
 
-    def _sweep(self, target, w, margin, ids, active, sweeps, refit_base):
+    def _sweep(self, target, w, margin, ids, active, sweeps, refit_base, cap=np.inf):
         """The passes of ``_refit_binned`` without constraints, compiled."""
         size = max(len(t.feature) for t in self.trees_)
         value = np.zeros((len(self.trees_), size))
@@ -281,7 +299,7 @@ class TreeEditMixin(BinnedSumMixin):
         target = np.ascontiguousarray(target, dtype=np.float64)
         w = np.ascontiguousarray(w, dtype=np.float64)
         for _ in range(int(sweeps)):
-            sweep_leaves(target, w, margin, scratch, ids, value, active, self.lam_)
+            sweep_leaves(target, w, margin, scratch, ids, value, active, self.lam_, cap)
             if refit_base:
                 g, h = np.sum(scratch[:, 0]), np.sum(scratch[:, 1])
                 delta = -float(g) / max(float(h), 1e-12)
@@ -465,31 +483,40 @@ class TreeEditMixin(BinnedSumMixin):
     # ---------------------------------------------------------------- Rashomon
 
     def cut_alternatives(self, X: ArrayLike, y: ArrayLike, tree: int, node: int, *,
-                         sample_weight: ArrayLike | None = None, top: int = 5,
-                         epsilon: float = 0.01, lam: float | None = None,
+                         X_val: ArrayLike | None = None, y_val: ArrayLike | None = None,
+                         sample_weight: ArrayLike | None = None,
+                         sample_weight_val: ArrayLike | None = None,
+                         top: int = 5, epsilon: float = 0.01, lam: float | None = None,
+                         min_weight: float | None = None,
                          sweeps: int = 3) -> list[dict[str, Any]]:
-        """Other cuts for ``node`` that fit (X, y) about as well (local Rashomon set).
+        """Other cuts for ``node`` that fit about as well (local Rashomon set).
 
-        For each feature, the best cut for the rows reaching ``node`` (Newton
-        gain against the rest of the sum) is tried in place of the current one;
-        every candidate model is refitted (``refit_leaves`` on a copy) and
-        scored by log-loss on (X, y). Returns a list of dicts
-        ``{feature, feature_name, threshold, loss, delta, current}`` sorted by
-        loss (in a categorical cut ``threshold`` is the list of categories going
-        left), keeping the current cut and the candidates within ``epsilon``
-        (relative) of the best, at most ``top`` + 1 rows. Pass held-out data
-        to judge the alternatives out of sample. The model is not changed.
+        For each feature, the best cut for the rows of ``(X, y)`` reaching ``node``
+        (Newton gain against the rest of the sum) is tried in place of the current one;
+        every candidate model is refitted on ``(X, y)`` and scored by log-loss on
+        ``(X_val, y_val)`` when provided, or on ``(X, y)`` otherwise. Pass held-out data
+        as ``X_val, y_val`` (with the training data in ``X, y``) to judge alternatives
+        out of sample. Returns a list of dicts
+        ``{feature, feature_name, threshold, loss, delta, current}`` sorted by loss
+        (in a categorical cut ``threshold`` is the list of categories going left),
+        keeping the current cut and the candidates within ``epsilon`` (relative) of the
+        best, at most ``top`` + 1 rows. The model is not changed.
         """
         import copy
+        if (X_val is None) != (y_val is None):
+            raise ValueError("give both X_val and y_val, or neither.")
         t = self._check_node(tree, node, internal=True)
         Xb, target, w = self._binned_data(X, y, sample_weight)
+        if X_val is not None:
+            Xv, yv, wv = self._binned_data(X_val, y_val, sample_weight_val)
         lam = self._refit_lam(lam)
+        min_w = float(getattr(self, "min_weight", 0.0)) if min_weight is None else float(min_weight)
         rows = self._rows_at(t, node, Xb)
         others = self.base_margin_ + sum(
             (u.value[self._node_ids(u, Xb)] for j, u in enumerate(self.trees_) if j != tree),
             np.zeros(len(Xb)))
         g, h = grad_hess(target[rows], others[rows], w[rows])
-        gains, cuts = self._best_cuts(Xb[rows], g, h, w[rows], lam, 0.0)
+        gains, cuts = self._best_cuts(Xb[rows], g, h, w[rows], lam, min_w)
         f0 = int(t.feature[node])
         current = (f0, self._cut_spec(f0, t.threshold[node]))
         cands = {current}
@@ -502,13 +529,20 @@ class TreeEditMixin(BinnedSumMixin):
             m = copy.deepcopy(self)
             m._set_node_cut(tree, node, f, b)
             margin = m._refit_binned(Xb, target, w, lam, sweeps)
+            if X_val is not None:
+                m_val = np.full(len(Xv), float(m.base_margin_))
+                for u in m.trees_:
+                    m_val = m_val + u.value[m._node_ids(u, Xv)]
+                loss = log_loss_margin(yv, m_val, wv)
+            else:
+                loss = log_loss_margin(target, margin, w)
             real = m._cut_display(f, m.trees_[tree].threshold[node])
             out.append(dict(feature=f, feature_name=None if names is None else str(names[f]),
-                            threshold=real, loss=log_loss_margin(target, margin, w),
-                            current=(f, b) == current))
+                            threshold=real, loss=loss, current=(f, b) == current))
         best = min(r["loss"] for r in out)
         for r in out:
-            r["delta"] = r["loss"] / best - 1
+            r["delta"] = 0.0 if best <= 0.0 and r["loss"] <= 0.0 else (
+                np.inf if best <= 0.0 else r["loss"] / best - 1)
         out.sort(key=lambda r: r["loss"])
         near = [r for r in out if r["delta"] <= epsilon and not r["current"]][:top]
         return sorted(near + [r for r in out if r["current"]], key=lambda r: r["loss"])

@@ -395,9 +395,9 @@ A paper on the ITM and the benchmark is in preparation. Until it is out, please 
 ```bibtex
 @software{bettertrees,
   title   = {bettertrees: Interleaved Tree Models for binary classification under a budget of cuts},
-  author  = {rafapras},
+  author  = {Rafael do Prado Silva},
   year    = {2026},
-  version = {0.4.0},
+  version = {0.4.1},
   url     = {https://github.com/rafapras/bettertrees}
 }
 ```
