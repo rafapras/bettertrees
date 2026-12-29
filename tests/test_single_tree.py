@@ -67,9 +67,12 @@ def test_speed_options_do_not_change_the_tree():
         plain = FastDecisionTreeClassifier(**base, search_stopping="off").fit(X, y)
         for options in (dict(reuse_parent_histograms=True), dict(n_jobs=64),
                         dict(reuse_parent_histograms=True, n_jobs=2, search_stopping="bound")):
-            np.testing.assert_array_equal(
-                FastDecisionTreeClassifier(**base, **options).fit(X, y).predict_proba(X),
-                plain.predict_proba(X))
+            if options.get("reuse_parent_histograms"):
+                with pytest.warns(FutureWarning, match="reuse_parent_histograms"):
+                    got = FastDecisionTreeClassifier(**base, **options).fit(X, y).predict_proba(X)
+            else:
+                got = FastDecisionTreeClassifier(**base, **options).fit(X, y).predict_proba(X)
+            np.testing.assert_array_equal(got, plain.predict_proba(X))
 
 
 @pytest.mark.parametrize("splitter", ["hist", "exact"])
@@ -100,6 +103,10 @@ def test_monotone_trees_are_monotone_everywhere(splitter):
                                           ccp_alpha=0.001 * (seed % 2)).fit(X, y)
         p = tree.predict_proba([[a, b] for a in axis for b in axis])[:, 1].reshape(25, 25)
         assert (np.diff(p, axis=0) >= -1e-12).all() and (np.diff(p, axis=1) <= 1e-12).all()
+        # weighted L2 isotonic projection preserves the training mean probability (no upward bias)
+        unsmoothed = FastDecisionTreeClassifier(splitter=splitter, max_depth=4, min_samples_leaf=3,
+                                                monotonic_cst=[1, 0]).fit(X, y)
+        assert unsmoothed.predict_proba(X)[:, 1].mean() == pytest.approx(y.mean(), abs=1e-9)
 
 
 @pytest.mark.parametrize("splitter", ["hist", "exact"])

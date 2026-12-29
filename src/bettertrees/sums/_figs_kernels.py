@@ -333,31 +333,31 @@ def _shift(margin, pos, old, new, lo, hi):
 
 
 @njit(cache=True, nogil=True)
-def _sweep_serial(y, w, margin, gh, pos, value, active, lam):
+def _sweep_serial(y, w, margin, gh, pos, value, active, lam, cap):
     n = len(y)
     for k in active:
         _gradients(margin, y, w, gh, 0, n)
-        old = _step(gh, pos[k], value[k], lam, 1.0, np.inf)
+        old = _step(gh, pos[k], value[k], lam, 1.0, cap)
         _shift(margin, pos[k], old, value[k], 0, n)
     _gradients(margin, y, w, gh, 0, n)
 
 
 @njit(cache=True, parallel=True)
-def _sweep_parallel(y, w, margin, gh, pos, value, active, lam):
+def _sweep_parallel(y, w, margin, gh, pos, value, active, lam, cap):
     n = len(y)
     blocks = (n + ROWS - 1) // ROWS
     for b in prange(blocks):
         _gradients(margin, y, w, gh, b * ROWS, min(n, (b + 1) * ROWS))
     for k in active:
-        old = _step(gh, pos[k], value[k], lam, 1.0, np.inf)
+        old = _step(gh, pos[k], value[k], lam, 1.0, cap)
         for b in prange(blocks):
             lo, hi = b * ROWS, min(n, (b + 1) * ROWS)
             _shift(margin, pos[k], old, value[k], lo, hi)
             _gradients(margin, y, w, gh, lo, hi)
 
 
-def sweep_leaves(y, w, margin, gh, pos, value, active, lam):
-    """One full Newton step on each tree of ``active``, in place; ``gh`` ends with the
-    (g, h) of the final margin. ``pos`` and ``value`` may be numbered by node."""
+def sweep_leaves(y, w, margin, gh, pos, value, active, lam, cap=np.inf):
+    """One Newton step (capped at ``cap``) on each tree of ``active``, in place; ``gh`` ends
+    with the (g, h) of the final margin. ``pos`` and ``value`` may be numbered by node."""
     run = _sweep_serial if len(y) < REFIT_PARALLEL_FROM else _sweep_parallel
-    run(y, w, margin, gh, pos, value, active, float(lam))
+    run(y, w, margin, gh, pos, value, active, float(lam), float(cap))

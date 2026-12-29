@@ -188,12 +188,12 @@ def finite_leaf_regions(nodes, n_features):
 def project_monotonic_leaf_probabilities(nodes, directions,
                                          positive_class_index,
                                          leaf_smoothing=0.0):
-    """Project leaves onto a conservative, deterministic global order.
+    """Weighted L2 isotonic projection of leaf probabilities onto the monotone cone.
 
     Each edge compares two leaf boxes that overlap on the other features and
-    are ordered on the constrained feature. Topological propagation of the
-    largest predecessor probability keeps the empirical frequency whenever
-    possible and only raises leaves that would violate the order.
+    are ordered on the constrained feature. Dykstra's projection weighted by
+    leaf mass (plus ``leaf_smoothing``) preserves the weighted mean probability
+    and keeps every probability in [0, 1].
     """
     leaf_probabilities = np.zeros(len(nodes.left), dtype=np.float64)
     leaf_ids = np.flatnonzero(nodes.left == -1)
@@ -248,7 +248,8 @@ def project_monotonic_leaf_probabilities(nodes, directions,
     position = {node: i for i, node in enumerate(active_leaves)}
     adjacency = [[] for _ in active_leaves]
     indegree = np.zeros(len(active_leaves), dtype=np.int64)
-    for source, target in sorted(edges):
+    edge_list = sorted(edges)
+    for source, target in edge_list:
         source_pos, target_pos = position[source], position[target]
         adjacency[source_pos].append(target_pos)
         indegree[target_pos] += 1
@@ -263,10 +264,31 @@ def project_monotonic_leaf_probabilities(nodes, directions,
                 queue.append(target)
     if len(order) != len(active_leaves):
         raise ValueError("The monotonic regions formed an unexpected cycle.")
-    for source_pos in order:
-        source = active_leaves[source_pos]
-        for target_pos in adjacency[source_pos]:
-            target = active_leaves[target_pos]
-            leaf_probabilities[target] = max(
-                leaf_probabilities[target], leaf_probabilities[source])
+    wts = np.ones(len(nodes.left), dtype=np.float64)
+    wts[leaf_ids] = np.maximum(totals + float(leaf_smoothing), 1e-12)
+    q = np.zeros(len(edge_list), dtype=np.float64)
+    for _ in range(2000):
+        max_change = 0.0
+        for e, (u, w) in enumerate(edge_list):
+            old_u, old_w = leaf_probabilities[u], leaf_probabilities[w]
+            xu = old_u + q[e] / wts[u]
+            xw = old_w - q[e] / wts[w]
+            if xu > xw:
+                qn = (wts[u] * wts[w] / (wts[u] + wts[w])) * (xu - xw)
+                leaf_probabilities[u] = xu - qn / wts[u]
+                leaf_probabilities[w] = xw + qn / wts[w]
+                q[e] = qn
+            else:
+                leaf_probabilities[u] = xu
+                leaf_probabilities[w] = xw
+                q[e] = 0.0
+            change = max(abs(leaf_probabilities[u] - old_u),
+                         abs(leaf_probabilities[w] - old_w))
+            if change > max_change:
+                max_change = change
+        if max_change <= 1e-12 and all(
+                leaf_probabilities[u] - leaf_probabilities[w] <= 1e-12
+                for u, w in edge_list):
+            break
+    leaf_probabilities[leaf_ids] = np.clip(leaf_probabilities[leaf_ids], 0.0, 1.0)
     return leaf_probabilities

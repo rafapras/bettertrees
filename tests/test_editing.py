@@ -158,6 +158,16 @@ def test_a_constraint_moves_only_what_violates_it():
     assert len(np.unique(model.decision_function(X))) == 2  # each pair met at its mean
     np.testing.assert_allclose(np.unique(model.decision_function(X)) - model.base_margin_,
                                [1.25, 2.5])
+    # a 4-leaf reversed chain must collapse to its exact unweighted mean, not a distorted step
+    chain = InterleavedTreeClassifier(max_splits=0).fit(X, y)
+    t, _ = chain.add_stump("age", 0.0)
+    l1, l2, _ = chain.split_leaf(t, 1, "age", -1.0)
+    r1, r2, _ = chain.split_leaf(t, 2, "age", 1.0)
+    for leaf, val in zip((l1, l2, r1, r2), (10.0, 5.0, 2.0, 1.0)):
+        chain.set_leaf_value(t, leaf, val)
+    chain.enforce_monotone({"age": 1})
+    assert not chain.monotone_violations("age")
+    np.testing.assert_allclose(chain.decision_function(X) - chain.base_margin_, 4.5, atol=1e-9)
 
 
 def test_alternatives_of_a_cut_can_be_applied_by_hand(any_model):
@@ -173,6 +183,16 @@ def test_alternatives_of_a_cut_can_be_applied_by_hand(any_model):
         other.set_cut(tree, node, r["feature_name"], r["threshold"])
         other.refit_leaves(X, y, sweeps=3)
         assert log_loss(y, other.decision_function(X)) == pytest.approx(r["loss"], abs=1e-9)
+    # held-out scoring refits on (X_tr, y_tr) and measures loss on (X_val, y_val)
+    mid = len(X) // 2
+    held = model.cut_alternatives(X.iloc[:mid], y[:mid], tree, node,
+                                  X_val=X.iloc[mid:], y_val=y[mid:], epsilon=1.0)
+    for r in held:
+        other = copy.deepcopy(model)
+        other.set_cut(tree, node, r["feature_name"], r["threshold"])
+        other.refit_leaves(X.iloc[:mid], y[:mid], sweeps=3)
+        assert log_loss(y[mid:], other.decision_function(X.iloc[mid:])) == pytest.approx(
+            r["loss"], abs=1e-9)
 
 
 def test_an_alternative_is_the_best_cut_for_the_rows_of_the_node():
@@ -185,7 +205,7 @@ def test_an_alternative_is_the_best_cut_for_the_rows_of_the_node():
     lam, inside = 1.0, (X["age"] > used).to_numpy()
     p = sigmoid(np.full(len(X), model.base_margin_))  # what the other trees say: nothing
     g, h = (p - y)[inside], (p * (1 - p))[inside]
-    for r in model.cut_alternatives(X, y, tree, 2, epsilon=9.0, lam=lam):
+    for r in model.cut_alternatives(X, y, tree, 2, epsilon=9.0, lam=lam, min_weight=0.0):
         if not r["current"]:
             column = X.loc[inside, r["feature_name"]].to_numpy()
             gain = {t: score(g[column <= t], h[column <= t], lam)
@@ -221,3 +241,11 @@ def test_a_model_can_be_grown_by_hand_from_nothing():
     model.add_stump("age", 0.0)
     model.refit_leaves(X, y)
     assert log_loss(y, model.decision_function(X)) < log_loss(y, np.full(500, model.base_margin_))
+    # refit_leaves respects max_delta_step on a pure leaf
+    X_pure = np.linspace(-3, 3, 400).reshape(-1, 1)
+    y_pure = (X_pure[:, 0] > 2.5).astype(int)
+    capped = BudgetClassifier(4).fit(X_pure, y_pure)
+    before = np.array([np.max(np.abs(t.value)) for t in capped.trees_])
+    capped.refit_leaves(X_pure, y_pure, lam=0.0, sweeps=1)
+    after = np.array([np.max(np.abs(t.value)) for t in capped.trees_])
+    assert np.all(after - before <= capped.max_delta_step + 1e-9)

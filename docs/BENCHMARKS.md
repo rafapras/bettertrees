@@ -30,12 +30,13 @@ At **16 cuts** across the 10 large datasets (exact PR-AUC from held-out predicti
 | `LightGBM` (100 trials) | `0.8030` | `0.5082` | `-1.35 pp` | `1 / 0 / 9` | `36.4 s` (`15×`) |
 | `CART` (tuned) | `0.7748` | `0.4788` | `-4.29 pp` | `1 / 0 / 9` | — |
 
-**Check it.** `python tools/reproduce_benchmark.py` downloads the ten datasets from OpenML, fits the
-ITM again (fold 5 of `StratifiedKFold(10, shuffle=True, random_state=0)`) and compares its AUC with
-[`benchmark_large.csv`](benchmark_large.csv), which also has the recorded scores of the rivals at
-4, 8, 16 and 32 cuts. Version 0.4.0 gives the recorded AUC and PR-AUC on all ten at 16 cuts. The
-rivals are not fitted again. The times on this page were measured with 0.3.0; 0.4.0 fits the same
-models 2 to 3 times faster.
+**Check it.** `python tools/reproduce_benchmark.py` downloads the ten datasets from OpenML,
+encodes non-numeric columns as alphabetical codes (testing the numeric ITM path), fits the ITM
+again (fold 5 of `StratifiedKFold(10, shuffle=True, random_state=0)`) and compares its AUC with
+[`benchmark_large.csv`](benchmark_large.csv), which also has the recorded scores of the budgeted
+rivals at 4, 8, 16 and 32 cuts (`LGBM_full` is not included in that CSV). Version 0.4.x gives the
+recorded AUC and PR-AUC on all ten at 16 cuts. The rivals are not fitted again. The times on this
+page were measured with 0.3.0; 0.4.x fits the same models 2 to 3 times faster.
 
 **Million-row 4-core wall-clock times at 16 cuts, version 0.3.0:**
 
